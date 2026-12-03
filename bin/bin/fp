@@ -6,22 +6,68 @@ project=$(find ~/source -maxdepth 3 -name .git -type d |\
 
 if [ -z "$project" ]; then
 	echo "You need to select a project."
-else
-	name=$(basename "$project")
-	cd "$project"
+	exit 1
+fi
 
-	# The VMM holds the lock of a running VM. Starting it again with mounts
-	# is refused, so only run with the start flags when it is stopped.
-	if ! lsof -t "${VM_HOME:-$HOME/.vm}/vms/$name/lock" >/dev/null 2>&1; then
-		# Hardware is fixed when the VM is created, so only a new VM gets it.
-		create="--persist --memory 6144"
-		vm ls | grep -qx "$name" && create=
-		vm run "$name" $create --mount "$project:$name" --wait-network || exit 1
+name=$(basename "$project")
+
+# The VMM holds the lock of a running VM. Starting it again with mounts
+# is refused, so only run with the start flags when it is stopped.
+if ! lsof -t "${VM_HOME:-$HOME/.vm}/vms/$name/lock" >/dev/null 2>&1; then
+	# Hardware is fixed when the VM is created, so only a new VM gets it.
+	create="--persist --memory 6144"
+	vm ls | grep -qx "$name" && create=
+	vm run "$name" $create --mount "$project:$name" --wait-network || exit 1
+fi
+
+# Register the VM as a Rex host for the CLI. Rex.app keeps its own list,
+# so add the host there once to show and select its sessions.
+rex config reload >/dev/null
+
+# The session lives on the VM, so it survives this terminal. The mount is
+# at /home/varmint/$name, and the guest user is always varmint.
+host="ssh://vm-$name"
+
+if ! sessions=$(rex -S "$host" session ls --json); then
+	exit 1
+fi
+
+session=$(printf '%s' "$sessions" |
+	jq -r --arg label "$name" '.sessions[] | select(.label == $label) | .session_id' |
+	head -n1)
+
+if [ -z "$session" ]; then
+	session=$(rex -S "$host" new "$name" --window "$name" \
+		-c "/home/varmint/$name" --json | jq -er '.session_id') || exit 1
+fi
+
+# Show the session in the app. Remote Control has to be on in its settings.
+remote=$(rex -S "$host" client ls --json |
+	jq -r '[.clients[] | select(.info.kind == "app" and .connection_state == "connected")][0].client_id // empty')
+
+if [ -z "$remote" ]; then
+	app=$(rex client ls --json |
+		jq -r '[.clients[] | select(.info.kind == "app" and .connection_state == "connected")][0].client_id // empty')
+
+	if [ -z "$app" ]; then
+		echo "Session $name is ready on vm-$name."
+		exit 0
 	fi
 
-	printf '\e]2;%s\a' "$name"
-	# Ghostty opens new splits and tabs here, so they are host shells in the project.
-	printf '\e]7;file://%s%s\a' "$(hostname)" "$project"
-	# The VM's tmux session "main", shared with the web UI; it outlives this client.
-	exec vm run "$name" -- bash -lc "cd $(printf %q "$name") && exec tmux new-session -A -s main"
+	rex -C "$app" do client.host.connect host="vm-$name"
+
+	for _ in {1..25}; do
+		remote=$(rex -S "$host" client ls --json |
+			jq -r '[.clients[] | select(.info.kind == "app" and .connection_state == "connected")][0].client_id // empty')
+		[ -n "$remote" ] && break
+		sleep 0.2
+	done
 fi
+
+if [ -z "$remote" ]; then
+	echo "Rex.app could not connect to vm-$name." >&2
+	echo "Add it once in Settings > Remote Hosts > Add Remote Host… as $host." >&2
+	exit 1
+fi
+
+rex -S "$host" -C "$remote" do session.select session_id="$session"
