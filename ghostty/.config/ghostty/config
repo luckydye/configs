@@ -3,7 +3,7 @@ theme = dark:Matte Black,light:Monokai Pro Light
 background-opacity = 0.69
 background-blur-radius = 8
 
-font-family = Geist Mono
+font-family = OpenMono
 font-style = Semibold
 font-size = 14
 
