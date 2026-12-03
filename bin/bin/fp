@@ -28,9 +28,15 @@ rex config reload >/dev/null
 # at /home/varmint/$name, and the guest user is always varmint.
 host="ssh://vm-$name"
 
-if ! sessions=$(rex -S "$host" session ls --json); then
+err=$(mktemp -t fp)
+
+if ! sessions=$(rex -S "$host" session ls --json 2>"$err"); then
+	cat "$err" >&2
+	rm -f "$err"
 	exit 1
 fi
+
+rm -f "$err"
 
 session=$(printf '%s' "$sessions" |
 	jq -r --arg label "$name" '.sessions[] | select(.label == $label) | .session_id' |
@@ -54,9 +60,15 @@ if [ -z "$remote" ]; then
 		exit 0
 	fi
 
-	rex -C "$app" do client.host.connect host="vm-$name"
+	# Rex.app names its hosts itself. Prefer the stored host for this
+	# endpoint, so a different name in the app is still reconnected.
+	label=$(rex hosts list --json |
+		jq -r --arg ep "$host" '[.hosts[] | select(.host.source == null and (.host.endpoints | index($ep)))][0].host.label // empty')
+	label=${label:-vm-$name}
 
-	for _ in {1..25}; do
+	rex -C "$app" do client.host.connect host="$label"
+
+	for _ in {1..12}; do
 		remote=$(rex -S "$host" client ls --json |
 			jq -r '[.clients[] | select(.info.kind == "app" and .connection_state == "connected")][0].client_id // empty')
 		[ -n "$remote" ] && break
