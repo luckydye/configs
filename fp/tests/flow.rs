@@ -833,3 +833,43 @@ fn branch_commits_show_more_than_ten() {
         .count();
     assert_eq!(shown, 12, "{screen}");
 }
+
+#[test]
+fn enter_launches_from_any_project_panel() {
+    let root = TempRoot::new("launch-any");
+    repo(root.path(), "alpha");
+    repo(root.path(), "beta");
+    let (app, controller) = app_for(root.path());
+
+    app.press("down");
+    app.press("tab");
+    app.press("enter");
+
+    let pending = controller
+        .state()
+        .borrow()
+        .pending_launch
+        .clone()
+        .expect("pending launch");
+    assert!(pending.ends_with("beta"), "{}", pending.display());
+    assert!(app.is_quitting());
+}
+
+#[test]
+fn focus_marker_follows_the_focused_pane() {
+    let root = TempRoot::new("focus-marker");
+    modified(root.path());
+    let (app, _controller) = app_for(root.path());
+
+    let screen = app.render().text();
+    assert!(screen.contains("▌ Projects"), "{screen}");
+    app.press("tab");
+    let screen = app.render().text();
+    assert!(screen.contains("▌ History"), "{screen}");
+    app.press("tab");
+    let screen = app.render().text();
+    assert!(screen.contains("▌ Changes"), "{screen}");
+    app.press("tab");
+    let screen = app.render().text();
+    assert!(screen.contains("▌ Diff"), "{screen}");
+}

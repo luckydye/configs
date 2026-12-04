@@ -353,7 +353,6 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
         Nav::Branches => "Branches",
         Nav::Review => "Review",
     };
-    ui.projects_label.set_text(nav_label);
     let nav_focused = match state.nav {
         Nav::Projects | Nav::Review => focused
             .as_ref()
@@ -362,10 +361,20 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
             .as_ref()
             .is_some_and(|focused| focused.is(&ui.branches)),
     };
+    ui.projects_label.set_text(if nav_focused {
+        format!("▌ {nav_label}")
+    } else {
+        nav_label.to_string()
+    });
     ui.projects_label.fg(if nav_focused {
         theme.accent
     } else {
         theme.muted
+    });
+    ui.projects_label.attributes(if nav_focused {
+        Attributes::BOLD
+    } else {
+        Attributes::NONE
     });
 
     // Keep the project name readable: metadata columns only appear while the
@@ -466,15 +475,24 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
     };
     ui.commits_row.visible(show_commits);
     ui.commits_view.focusable(show_commits && !branch_mode);
-    ui.commits_label
-        .set_text(if branch_mode { "Commits" } else { "History" });
     let history_focused = focused
         .as_ref()
         .is_some_and(|focused| focused.is(&ui.commits_view));
+    let history_label = if branch_mode { "Commits" } else { "History" };
+    ui.commits_label.set_text(if history_focused {
+        format!("▌ {history_label}")
+    } else {
+        history_label.to_string()
+    });
     ui.commits_label.fg(if history_focused {
         theme.accent
     } else {
         theme.muted
+    });
+    ui.commits_label.attributes(if history_focused {
+        Attributes::BOLD
+    } else {
+        Attributes::NONE
     });
     let loading =
         !branch_mode && state.loading && state.commits.is_empty() && state.stashes.is_empty();
@@ -704,11 +722,20 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
             Some(project) => format!("Changes · {}", project.label),
             None => "Changes".to_string(),
         };
-        ui.files_label.set_text(changes_label);
+        ui.files_label.set_text(if files_focused {
+            format!("▌ {changes_label}")
+        } else {
+            changes_label
+        });
         ui.files_label.fg(if files_focused {
             theme.accent
         } else {
             theme.muted
+        });
+        ui.files_label.attributes(if files_focused {
+            Attributes::BOLD
+        } else {
+            Attributes::NONE
         });
     }
 
@@ -717,11 +744,20 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
     } else {
         format!("Diff · {diff_label}")
     };
-    ui.diff_label.set_text(diff_title);
+    ui.diff_label.set_text(if diff_focused {
+        format!("▌ {diff_title}")
+    } else {
+        diff_title
+    });
     ui.diff_label.fg(if diff_focused {
         theme.accent
     } else {
         theme.muted
+    });
+    ui.diff_label.attributes(if diff_focused {
+        Attributes::BOLD
+    } else {
+        Attributes::NONE
     });
 
     let header: Vec<Span> = if let Some(review) = &state.review {

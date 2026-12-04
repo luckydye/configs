@@ -32,7 +32,7 @@ This downloads the pinned OpenTUI native archive into `~/.cache/fp` and builds `
 
 The filter is the single focus stop for the project list. It starts focused, typing filters, and ↑/↓ move the list without leaving it. The list itself never takes focus; `tab` goes to the history list, then the changes panel. Clicking a project (or a review file) returns focus to the filter; clicking another panel focuses it.
 
-Section labels turn blue when their panel has focus.
+The focused panel's section label turns blue, bold, and gets a `▌` marker.
 
 Projects are ordered by the newest commit on any local branch. A rule separates projects active in the last 14 days from older ones. `History` starts with the working tree, then stashes, then the last twenty commits on the current branch: the hash is colored by the branch that contains the commit, followed by the author's initials and the subject. Selecting a commit or stash previews its diff on the right; selecting `Working tree` shows the selected file's working diff again.
 
@@ -69,6 +69,8 @@ With the history list focused:
 Clicking a working tree, stash, or commit row also selects it and previews its diff.
 
 Destructive actions ask in a centered prompt: `enter` confirms, `esc` cancels. There are no `y`/`n` confirmations.
+
+`enter` opens the selected project from any panel in the project view. fp exits its TUI first, then runs the session command (`FP_SESSION`) to start the VM/Rex session.
 
 With the changes or diff panel focused:
 

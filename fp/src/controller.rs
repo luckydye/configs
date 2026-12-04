@@ -107,6 +107,7 @@ impl Controller {
         let c = controller.clone();
         controller.ui.files.on_select(move |_cx, _index| {
             c.ui.diff.code_views().0.focus();
+            c.sync();
         });
 
         let c = controller.clone();
@@ -244,6 +245,7 @@ impl Controller {
             self.sync();
         }
         self.ui.filter.focus();
+        self.sync();
     }
 
     fn current_context(&self) -> PaletteContext {
@@ -278,6 +280,7 @@ impl Controller {
             PaletteContext::History => self.ui.commits_view.focus(),
             PaletteContext::Review => self.ui.filter.focus(),
         }
+        self.sync();
     }
 
     fn open_palette(&self) {
@@ -360,8 +363,14 @@ impl Controller {
             PaletteAction::Pull => self.run_project_action(git::pull, "pull"),
             PaletteAction::Push => self.run_project_action(git::push, "push"),
             PaletteAction::Filter => self.focus_filter(),
-            PaletteAction::FocusChanges => self.ui.files.focus(),
-            PaletteAction::FocusDiff => self.ui.diff.code_views().0.focus(),
+            PaletteAction::FocusChanges => {
+                self.ui.files.focus();
+                self.sync();
+            }
+            PaletteAction::FocusDiff => {
+                self.ui.diff.code_views().0.focus();
+                self.sync();
+            }
             PaletteAction::BackToProjects => self.close_nav(),
             PaletteAction::Refresh => self.scan_async(),
             PaletteAction::Quit => cx.quit(),
@@ -544,11 +553,13 @@ impl Controller {
         }
         if key.matches("tab") || key.code == KeyCode::Char('\t') {
             self.app.focus_next();
+            self.sync();
             cx.stop_propagation();
             return;
         }
         if key.matches("shift+tab") || key.matches("backtab") || key.code == KeyCode::BackTab {
             self.app.focus_previous();
+            self.sync();
             cx.stop_propagation();
             return;
         }
@@ -1101,7 +1112,10 @@ impl Controller {
         match nav {
             Nav::Projects => self.launch(cx),
             Nav::Branches => self.checkout_selected(),
-            Nav::Review => self.ui.diff.code_views().0.focus(),
+            Nav::Review => {
+                self.ui.diff.code_views().0.focus();
+                self.sync();
+            }
         }
     }
 
@@ -1127,6 +1141,7 @@ impl Controller {
         self.state.borrow_mut().prompt = None;
         self.sync();
         self.ui.files.focus();
+        self.sync();
     }
 
     fn commit(self: &Rc<Self>, text: &str) {
@@ -1250,6 +1265,7 @@ impl Controller {
         self.load_branch_commits();
         self.sync();
         self.ui.branches.focus();
+        self.sync();
     }
 
     fn select_branch(&self, index: usize) {
@@ -1320,6 +1336,7 @@ impl Controller {
         self.load_review_diff();
         self.sync();
         self.ui.filter.focus();
+        self.sync();
     }
 
     fn reload_review(&self) {
@@ -1372,6 +1389,7 @@ impl Controller {
         self.ui.filter.set_value("");
         self.sync();
         self.ui.branches.focus();
+        self.sync();
     }
 
     fn select_review(&self, index: usize) {
@@ -1420,6 +1438,7 @@ impl Controller {
         self.state.borrow_mut().nav = Nav::Projects;
         self.sync();
         self.ui.filter.focus();
+        self.sync();
     }
 
     fn checkout_selected(self: &Rc<Self>) {
@@ -1739,11 +1758,13 @@ impl Controller {
         self.state.borrow_mut().loading = false;
         self.sync();
         self.ui.filter.focus();
+        self.sync();
     }
 
     pub fn start(&self) {
         self.ui.projects.focusable(false);
         self.ui.filter.focus();
+        self.sync();
         let loading = self.state.borrow().selected_project().is_some();
         self.state.borrow_mut().loading = loading;
         self.sync();
@@ -1764,6 +1785,14 @@ impl Controller {
             if key.matches("esc") {
                 self.close_prompt();
             }
+            return;
+        }
+
+        if self.state.borrow().nav == Nav::Projects
+            && (key.matches("enter") || key.matches("linefeed"))
+        {
+            self.launch(cx);
+            cx.stop_propagation();
             return;
         }
 
