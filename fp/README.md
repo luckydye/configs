@@ -2,7 +2,7 @@
 
 Project picker and change reviewer for `~/source`. Replaces the old fzf picker and most of the lazygit flow: pick a project, see what changed, review diffs, stage, commit, switch branches, stash, then hand the project to the session launcher.
 
-Built with [OpenTUI](https://opentui.com) for Rust.
+Built with [OpenTUI](https://opentui.com) for Rust. The UI uses the terminal palette (ANSI colors and the default foreground/background), so it follows your terminal theme.
 
 ## Build
 
@@ -32,6 +32,8 @@ The filter is the single focus stop for the project list. It starts focused, typ
 Section labels turn blue when their panel has focus.
 
 Projects are ordered by the newest commit on any local branch. A rule separates projects active in the last 14 days from older ones. `[4] Commits` shows the last twenty commits on the current branch: the hash is colored by the branch that contains the commit, followed by the author's initials and the subject.
+
+Selection never blocks the UI: the list and files come from the cached snapshot immediately, then the project's status, commits, and the selected file's diff refresh in the background after a short debounce. A project left selected for two seconds gets a background `git fetch`; ahead/behind and the project list update when it finishes.
 
 ## Keys
 

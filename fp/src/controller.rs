@@ -6,16 +6,39 @@ use crate::state::{
 use crate::ui::{self, Ui};
 use opentui::prelude::*;
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Duration;
 
 /// Delivered from the background scan thread.
 pub struct ScanResult(pub Vec<Project>);
+
+/// Delivered after the selected project, its commits, and the selected file's diff are read.
+pub struct Loaded {
+    pub path: PathBuf,
+    pub snapshot: Option<git::Snapshot>,
+    pub last_commit: Option<i64>,
+    pub commits: Option<Vec<git::Commit>>,
+    pub file: Option<(String, bool)>,
+    pub diff: Option<Result<String, String>>,
+}
+
+/// Delivered after a background fetch of a selected project.
+pub struct Fetched {
+    pub path: PathBuf,
+    pub result: Result<String, String>,
+    pub snapshot: Option<git::Snapshot>,
+    pub last_commit: i64,
+}
 
 pub struct Controller {
     app: App,
     ui: Ui,
     state: Rc<RefCell<State>>,
+    data_timer: RefCell<Option<TimerId>>,
+    fetch_timer: RefCell<Option<TimerId>>,
+    fetching: Rc<RefCell<HashSet<PathBuf>>>,
 }
 
 impl Controller {
@@ -32,10 +55,11 @@ impl Controller {
             app: app.clone(),
             ui,
             state,
+            data_timer: RefCell::new(None),
+            fetch_timer: RefCell::new(None),
+            fetching: Rc::new(RefCell::new(HashSet::new())),
         });
         Self::bind(&controller);
-        controller.load_diff();
-        controller.load_commits();
         controller.sync();
         controller
     }
@@ -143,6 +167,16 @@ impl Controller {
         controller
             .app
             .on_message(move |_cx, message: &ScanResult| c.apply_scan(&message.0));
+
+        let c = controller.clone();
+        controller
+            .app
+            .on_message(move |_cx, message: &Loaded| c.apply_loaded(message));
+
+        let c = controller.clone();
+        controller
+            .app
+            .on_message(move |_cx, message: &Fetched| c.apply_fetched(message));
 
         let c = controller.clone();
         controller
@@ -499,10 +533,12 @@ impl Controller {
             state.file_sel = 0;
             state.diff.clear();
             state.diff_label.clear();
+            state.commits.clear();
+            state.loading = true;
         }
-        self.load_diff();
-        self.load_commits();
         self.sync();
+        self.schedule_load(true);
+        self.schedule_fetch();
     }
 
     fn select_file(&self, index: usize) {
@@ -512,9 +548,11 @@ impl Controller {
                 return;
             }
             state.file_sel = index;
+            state.diff.clear();
+            state.diff_label.clear();
         }
-        self.load_diff();
         self.sync();
+        self.schedule_load(false);
     }
 
     fn load_diff(&self) {
@@ -553,6 +591,224 @@ impl Controller {
         self.state.borrow_mut().commits = commits;
     }
 
+    fn cancel_timers(&self) {
+        if let Some(timer) = self.data_timer.borrow_mut().take() {
+            self.app.cancel_timer(timer);
+        }
+        if let Some(timer) = self.fetch_timer.borrow_mut().take() {
+            self.app.cancel_timer(timer);
+        }
+    }
+
+    /// Reads the selected project (and file diff) off the UI thread after the selection settles.
+    fn schedule_load(&self, project: bool) {
+        if let Some(timer) = self.data_timer.borrow_mut().take() {
+            self.app.cancel_timer(timer);
+        }
+        let target = {
+            let state = self.state.borrow();
+            let Some(selected) = state.selected_project() else {
+                return;
+            };
+            (
+                selected.path.clone(),
+                state.selected_file().cloned(),
+                project || state.loading,
+            )
+        };
+        let (path, file, project) = target;
+        let proxy = self.app.proxy();
+        let timer = self
+            .app
+            .set_timeout(Duration::from_millis(120), move |_cx| {
+                std::thread::spawn(move || {
+                    let mut snapshot = None;
+                    let mut last_commit = None;
+                    let mut commits = None;
+                    if project {
+                        snapshot = git::snapshot(&path).ok();
+                        last_commit = Some(git::last_commit(&path));
+                        commits = Some(git::commits(&path).unwrap_or_default());
+                    }
+                    let key = file.as_ref().map(|file| (file.path.clone(), file.staged));
+                    let diff = file.as_ref().map(|file| git::diff(&path, file));
+                    let _ = proxy.send(Loaded {
+                        path,
+                        snapshot,
+                        last_commit,
+                        commits,
+                        file: key,
+                        diff,
+                    });
+                });
+            });
+        *self.data_timer.borrow_mut() = Some(timer);
+    }
+
+    /// Fetch the selected project once it has been selected for two seconds.
+    fn schedule_fetch(&self) {
+        if let Some(timer) = self.fetch_timer.borrow_mut().take() {
+            self.app.cancel_timer(timer);
+        }
+        let Some(path) = self.current_repo() else {
+            return;
+        };
+        let proxy = self.app.proxy();
+        let fetching = self.fetching.clone();
+        let timer = self.app.set_timeout(Duration::from_secs(2), move |_cx| {
+            if !fetching.borrow_mut().insert(path.clone()) {
+                return;
+            }
+            std::thread::spawn(move || {
+                let result = git::fetch(&path);
+                let snapshot = git::snapshot(&path).ok();
+                let last_commit = git::last_commit(&path);
+                let _ = proxy.send(Fetched {
+                    path,
+                    result,
+                    snapshot,
+                    last_commit,
+                });
+            });
+        });
+        *self.fetch_timer.borrow_mut() = Some(timer);
+    }
+
+    fn apply_loaded(&self, loaded: &Loaded) {
+        let mut reschedule = false;
+        {
+            let mut state = self.state.borrow_mut();
+            let Some(index) = state
+                .projects
+                .iter()
+                .position(|project| project.path == loaded.path)
+            else {
+                return;
+            };
+            if let Some(snapshot) = &loaded.snapshot {
+                state.projects[index].snapshot = Some(snapshot.clone());
+                state.projects[index].error = None;
+            }
+            if let Some(last_commit) = loaded.last_commit {
+                state.projects[index].last_commit = last_commit;
+            }
+            if loaded.snapshot.is_some() || loaded.last_commit.is_some() {
+                state.sort_projects();
+            }
+            let selected = state
+                .selected_project()
+                .map(|project| project.path.clone())
+                .as_deref()
+                == Some(loaded.path.as_path());
+            if selected {
+                let keep = state
+                    .selected_file()
+                    .map(|file| (file.path.clone(), file.staged));
+                if loaded.snapshot.is_some() {
+                    state.load_files();
+                    let had_file = keep.is_some();
+                    let position = keep.and_then(|key| {
+                        state
+                            .files
+                            .iter()
+                            .position(|file| (file.path.clone(), file.staged) == key)
+                    });
+                    if had_file && position.is_none() {
+                        state.diff.clear();
+                        state.diff_label.clear();
+                    }
+                    state.file_sel = position.unwrap_or(0);
+                }
+                if let Some(commits) = &loaded.commits {
+                    state.commits = commits.clone();
+                    state.loading = false;
+                }
+                let file_applies = loaded.file.as_ref().is_some_and(|(path, staged)| {
+                    state.selected_file().map(|file| (&file.path, file.staged))
+                        == Some((path, *staged))
+                });
+                if file_applies && let (Some((path, _)), Some(diff)) = (&loaded.file, &loaded.diff)
+                {
+                    match diff {
+                        Ok(diff) => {
+                            state.diff = diff.clone();
+                            state.diff_label = path.clone();
+                        }
+                        Err(error) => {
+                            state.diff = error.clone();
+                            state.diff_label = path.clone();
+                            state.message(error.clone(), true);
+                        }
+                    }
+                } else if state.selected_file().is_some() {
+                    reschedule = true;
+                }
+            }
+        }
+        self.sync();
+        if reschedule {
+            self.schedule_load(false);
+        }
+    }
+
+    fn apply_fetched(&self, fetched: &Fetched) {
+        self.fetching.borrow_mut().remove(&fetched.path);
+        let selected = self.current_repo().as_deref() == Some(fetched.path.as_path());
+        let keep = {
+            let state = self.state.borrow();
+            state
+                .selected_file()
+                .map(|file| (file.path.clone(), file.staged))
+        };
+        let mut diff_lost = false;
+        {
+            let mut state = self.state.borrow_mut();
+            if let Some(index) = state
+                .projects
+                .iter()
+                .position(|project| project.path == fetched.path)
+            {
+                if let Some(snapshot) = &fetched.snapshot {
+                    state.projects[index].snapshot = Some(snapshot.clone());
+                    state.projects[index].error = None;
+                }
+                state.projects[index].last_commit = fetched.last_commit;
+                state.sort_projects();
+                if selected {
+                    state.load_files();
+                    state.file_sel = keep
+                        .clone()
+                        .and_then(|key| {
+                            state
+                                .files
+                                .iter()
+                                .position(|file| (file.path.clone(), file.staged) == key)
+                        })
+                        .unwrap_or(0);
+                    let current = state
+                        .selected_file()
+                        .map(|file| (file.path.clone(), file.staged));
+                    if keep != current {
+                        state.diff.clear();
+                        state.diff_label.clear();
+                        diff_lost = true;
+                    }
+                }
+            }
+        }
+        if selected {
+            let (message, error) = match &fetched.result {
+                Ok(message) => (message.clone(), false),
+                Err(error) => (error.clone(), true),
+            };
+            self.state.borrow_mut().message(message, error);
+        }
+        self.sync();
+        if diff_lost {
+            self.schedule_load(false);
+        }
+    }
+
     fn set_filter(&self, filter: String) {
         let before = self
             .state
@@ -576,11 +832,15 @@ impl Controller {
                 state.file_sel = 0;
                 state.diff.clear();
                 state.diff_label.clear();
+                state.commits.clear();
+                state.loading = true;
             }
-            self.load_diff();
-            self.load_commits();
+            self.sync();
+            self.schedule_load(true);
+            self.schedule_fetch();
+        } else {
+            self.sync();
         }
-        self.sync();
     }
 
     fn activate_nav(self: &Rc<Self>, cx: &mut Cx<'_>) {
@@ -956,6 +1216,7 @@ impl Controller {
         }
         self.load_diff();
         self.load_commits();
+        self.state.borrow_mut().loading = false;
         self.sync();
     }
 
@@ -984,30 +1245,68 @@ impl Controller {
             .borrow()
             .selected_project()
             .map(|project| project.path.clone());
+        let keep = {
+            let state = self.state.borrow();
+            state
+                .selected_file()
+                .map(|file| (file.path.clone(), file.staged))
+        };
         {
             let mut state = self.state.borrow_mut();
-            state.replace_projects(projects.to_vec(), selected);
+            state.replace_projects(projects.to_vec(), selected.clone());
             state.scanning = false;
+            let same = state.selected_project().map(|project| &project.path) == selected.as_ref();
             state.load_files();
-            state.file_sel = 0;
-            state.diff.clear();
-            state.diff_label.clear();
+            if same {
+                let had_file = keep.is_some();
+                let position = keep.and_then(|key| {
+                    state
+                        .files
+                        .iter()
+                        .position(|file| (file.path.clone(), file.staged) == key)
+                });
+                if had_file && position.is_none() {
+                    state.diff.clear();
+                    state.diff_label.clear();
+                }
+                state.file_sel = position.unwrap_or(0);
+            } else {
+                state.file_sel = 0;
+                state.diff.clear();
+                state.diff_label.clear();
+                state.commits.clear();
+            }
+            state.loading = selected.is_some();
         }
-        self.load_diff();
-        self.load_commits();
         self.sync();
+        if selected.is_some() {
+            self.schedule_load(true);
+            self.schedule_fetch();
+        } else {
+            self.cancel_timers();
+        }
     }
 
     /// Loads once on the calling thread. The real app scans on a thread instead.
     pub fn load_blocking(&self) {
         let root = self.state.borrow().root.clone();
         self.apply_scan(&state::scan(&root));
+        self.cancel_timers();
+        self.load_diff();
+        self.load_commits();
+        self.state.borrow_mut().loading = false;
+        self.sync();
         self.ui.filter.focus();
     }
 
     pub fn start(&self) {
         self.ui.projects.focusable(false);
         self.ui.filter.focus();
+        let loading = self.state.borrow().selected_project().is_some();
+        self.state.borrow_mut().loading = loading;
+        self.sync();
+        self.schedule_load(true);
+        self.schedule_fetch();
         self.scan_async();
     }
 

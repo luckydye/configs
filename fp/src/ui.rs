@@ -402,13 +402,18 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
     };
     ui.projects.select((project_count > 0).then_some(display));
 
-    let show_commits = state.nav == Nav::Projects && !state.commits.is_empty();
+    let show_commits = state.nav == Nav::Projects && (state.loading || !state.commits.is_empty());
     ui.commits_row.visible(show_commits);
+    let loading = state.loading && state.commits.is_empty();
     let current_branch = state
         .selected_project()
         .map(|project| project.branch().to_string())
         .unwrap_or_default();
     for (index, line) in ui.commit_lines.iter().enumerate() {
+        if index == 0 && loading {
+            line.set_text("loading…".fg(theme.muted)).visible(true);
+            continue;
+        }
         match state.commits.get(index) {
             Some(commit) => {
                 let branch = commit.branch.as_deref().unwrap_or(&current_branch);
@@ -427,8 +432,12 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
             }
         }
     }
-    ui.commits_view
-        .height(Length::Cells(state.commits.len().clamp(1, 20) as f32));
+    let rows = if loading {
+        1
+    } else {
+        state.commits.len().clamp(1, 20)
+    };
+    ui.commits_view.height(Length::Cells(rows as f32));
 
     let file_rows: Vec<[String; 2]> = state
         .files

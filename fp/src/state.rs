@@ -243,6 +243,7 @@ pub struct State {
     pub confirm: Option<Confirm>,
     pub message: Option<Message>,
     pub scanning: bool,
+    pub loading: bool,
     pub pending_launch: Option<PathBuf>,
     pub palette: Option<Palette>,
 }
@@ -269,6 +270,7 @@ impl State {
             confirm: None,
             message: None,
             scanning: false,
+            loading: false,
             pending_launch: None,
             palette: None,
         }
