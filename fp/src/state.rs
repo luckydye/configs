@@ -422,7 +422,6 @@ pub struct State {
     pub message: Option<Message>,
     pub scanning: bool,
     pub loading: bool,
-    pub pending_launch: Option<PathBuf>,
     pub palette: Option<Palette>,
     pub review: Option<Review>,
 }
@@ -451,7 +450,6 @@ impl State {
             message: None,
             scanning: false,
             loading: false,
-            pending_launch: None,
             palette: None,
             review: None,
         }

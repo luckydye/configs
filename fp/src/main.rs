@@ -24,13 +24,5 @@ fn main() -> Result<()> {
     controller.start();
     app.run()?;
 
-    if let Some(path) = controller.state().borrow().pending_launch.clone() {
-        let script =
-            std::env::var("FP_SESSION").map_err(|_| Error::other("FP_SESSION is not set"))?;
-        let status = std::process::Command::new(script).arg(path).status()?;
-        if !status.success() {
-            return Err(Error::other(format!("fp-session failed: {status}")));
-        }
-    }
     Ok(())
 }

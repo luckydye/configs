@@ -36,6 +36,11 @@ pub struct Fetched {
     pub commits: Option<Vec<git::Commit>>,
 }
 
+pub struct SessionResult {
+    pub path: PathBuf,
+    pub result: Result<String, String>,
+}
+
 fn diff_label(state: &State, target: &HistoryTarget, diff: &str) -> String {
     let file = git::diff_path(diff);
     match target {
@@ -61,6 +66,7 @@ pub struct Controller {
     data_timer: RefCell<Option<TimerId>>,
     fetch_timer: RefCell<Option<TimerId>>,
     fetching: Rc<RefCell<HashSet<PathBuf>>>,
+    launching: Rc<RefCell<HashSet<PathBuf>>>,
 }
 
 impl Controller {
@@ -79,6 +85,7 @@ impl Controller {
             data_timer: RefCell::new(None),
             fetch_timer: RefCell::new(None),
             fetching: Rc::new(RefCell::new(HashSet::new())),
+            launching: Rc::new(RefCell::new(HashSet::new())),
         });
         Self::bind(&controller);
         controller.sync();
@@ -159,7 +166,7 @@ impl Controller {
         controller
             .ui
             .filter
-            .on_submit(move |cx, _text| c.activate_nav(cx));
+            .on_submit(move |_cx, _text| c.activate_nav());
 
         let c = controller.clone();
         controller
@@ -214,6 +221,11 @@ impl Controller {
         controller
             .app
             .on_message(move |_cx, message: &Fetched| c.apply_fetched(message));
+
+        let c = controller.clone();
+        controller
+            .app
+            .on_message(move |_cx, message: &SessionResult| c.apply_session(message));
 
         let c = controller.clone();
         controller
@@ -345,7 +357,7 @@ impl Controller {
         };
         self.close_palette();
         match action {
-            PaletteAction::OpenSession => self.launch(cx),
+            PaletteAction::OpenSession => self.launch(),
             PaletteAction::Stage => self.toggle_stage(),
             PaletteAction::Discard => self.ask_discard(),
             PaletteAction::Commit => self.open_commit(false),
@@ -1107,10 +1119,10 @@ impl Controller {
         }
     }
 
-    fn activate_nav(self: &Rc<Self>, cx: &mut Cx<'_>) {
+    fn activate_nav(self: &Rc<Self>) {
         let nav = self.state.borrow().nav;
         match nav {
-            Nav::Projects => self.launch(cx),
+            Nav::Projects => self.launch(),
             Nav::Branches => self.checkout_selected(),
             Nav::Review => {
                 self.ui.diff.code_views().0.focus();
@@ -1119,12 +1131,63 @@ impl Controller {
         }
     }
 
-    fn launch(&self, cx: &mut Cx<'_>) {
-        let path = self.current_repo();
-        if let Some(path) = path {
-            self.state.borrow_mut().pending_launch = Some(path);
-            cx.quit();
+    fn launch(&self) {
+        let Some(path) = self.current_repo() else {
+            return;
+        };
+        if !self.launching.borrow_mut().insert(path.clone()) {
+            self.state
+                .borrow_mut()
+                .message("session already starting…", false);
+            self.sync();
+            return;
         }
+        let script = match std::env::var("FP_SESSION") {
+            Ok(script) => script,
+            Err(_) => {
+                self.launching.borrow_mut().remove(&path);
+                self.state
+                    .borrow_mut()
+                    .message("FP_SESSION is not set", true);
+                self.sync();
+                return;
+            }
+        };
+        self.state.borrow_mut().message("starting session…", false);
+        self.sync();
+        let proxy = self.app.proxy();
+        std::thread::spawn(move || {
+            let result = match std::process::Command::new(&script).arg(&path).output() {
+                Ok(output) if output.status.success() => {
+                    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                    if text.is_empty() {
+                        Ok(format!("session started · {}", path.display()))
+                    } else {
+                        Ok(text)
+                    }
+                }
+                Ok(output) => {
+                    let text = String::from_utf8_lossy(&output.stderr).trim().to_string();
+                    if text.is_empty() {
+                        Err(format!("session command failed: {}", output.status))
+                    } else {
+                        Err(text)
+                    }
+                }
+                Err(error) => Err(format!("start session: {error}")),
+            };
+            let _ = proxy.send(SessionResult { path, result });
+        });
+    }
+
+    fn apply_session(&self, message: &SessionResult) {
+        self.launching.borrow_mut().remove(&message.path);
+        let (text, error) = match &message.result {
+            Ok(text) => (text.clone(), false),
+            Err(text) => (text.clone(), true),
+        };
+        self.state.borrow_mut().message(text, error);
+        self.sync();
     }
 
     fn open_commit(&self, amend: bool) {
@@ -1791,7 +1854,7 @@ impl Controller {
         if self.state.borrow().nav == Nav::Projects
             && (key.matches("enter") || key.matches("linefeed"))
         {
-            self.launch(cx);
+            self.launch();
             cx.stop_propagation();
             return;
         }

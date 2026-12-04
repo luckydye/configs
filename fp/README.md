@@ -70,7 +70,7 @@ Clicking a working tree, stash, or commit row also selects it and previews its d
 
 Destructive actions ask in a centered prompt: `enter` confirms, `esc` cancels. There are no `y`/`n` confirmations.
 
-`enter` opens the selected project from any panel in the project view. fp exits its TUI first, then runs the session command (`FP_SESSION`) to start the VM/Rex session.
+`enter` opens the selected project from any panel in the project view. The session command (`FP_SESSION`) runs in the background while fp stays open; its progress and result appear in the header, and the UI remains usable while the VM/Rex session starts.
 
 With the changes or diff panel focused:
 
@@ -102,7 +102,7 @@ Type to filter files, ↑/↓ to move, `tab` to focus the diff, and `esc` to go 
 
 Commits (signing, hooks) and a few other actions release the terminal while they run and then redraw. Fetch, pull, and push run in the background: the TUI stays on screen, shows the progress message, and updates the project when they finish.
 
-On a fresh VM, Rex.app's first SSH connection can take several seconds. `fp` does not block on it: the session is created, the terminal returns, and a small background helper focuses the session in Rex.app as soon as the host is connected.
+On a fresh VM, Rex.app's first SSH connection can take several seconds. `fp` does not block on it: the session command runs in the background and the UI stays usable, while a small helper focuses the session in Rex.app as soon as the host is connected.
 
 ## Startup cache
 

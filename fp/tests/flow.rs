@@ -3,10 +3,11 @@ use fp::state::Nav;
 use opentui::prelude::{MouseButton, MouseEventKind};
 use opentui::testing::TestApp;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
@@ -234,23 +235,37 @@ fn branch_panel_checks_out_the_selected_branch() {
 }
 
 #[test]
-fn enter_hands_the_selected_project_to_fp_session() {
+fn enter_starts_the_session_without_leaving_the_tui() {
     let root = TempRoot::new("launch");
     repo(root.path(), "alpha");
-    repo(root.path(), "beta");
-    let (app, controller) = app_for(root.path());
+    let beta = repo(root.path(), "beta");
+    let marker = root.path().join("session");
+    let script = root.path().join("session.sh");
+    fs::write(
+        &script,
+        format!("#!/bin/sh\nprintf '%s' \"$1\" > '{}'\n", marker.display()),
+    )
+    .expect("write session script");
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("chmod session script");
 
+    // SAFETY: no other test reads or writes FP_SESSION.
+    unsafe { std::env::set_var("FP_SESSION", &script) };
+    let (app, _controller) = app_for(root.path());
     app.press("down");
+    app.press("tab");
     app.press("enter");
 
-    let pending = controller
-        .state()
-        .borrow()
-        .pending_launch
-        .clone()
-        .expect("pending launch");
-    assert!(pending.ends_with("beta"), "{}", pending.display());
-    assert!(app.is_quitting());
+    assert!(!app.is_quitting());
+    assert!(
+        app.wait_until(Duration::from_secs(2), || marker.exists()),
+        "session command did not run"
+    );
+    assert_eq!(
+        fs::read_to_string(&marker).expect("read session marker"),
+        beta.to_string_lossy()
+    );
+    // SAFETY: no other test reads or writes FP_SESSION.
+    unsafe { std::env::remove_var("FP_SESSION") };
 }
 
 #[test]
@@ -832,27 +847,6 @@ fn branch_commits_show_more_than_ten() {
         .filter(|line| line.contains("branch commit"))
         .count();
     assert_eq!(shown, 12, "{screen}");
-}
-
-#[test]
-fn enter_launches_from_any_project_panel() {
-    let root = TempRoot::new("launch-any");
-    repo(root.path(), "alpha");
-    repo(root.path(), "beta");
-    let (app, controller) = app_for(root.path());
-
-    app.press("down");
-    app.press("tab");
-    app.press("enter");
-
-    let pending = controller
-        .state()
-        .borrow()
-        .pending_launch
-        .clone()
-        .expect("pending launch");
-    assert!(pending.ends_with("beta"), "{}", pending.display());
-    assert!(app.is_quitting());
 }
 
 #[test]
