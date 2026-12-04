@@ -411,6 +411,7 @@ pub struct State {
     pub branches: Vec<Branch>,
     pub branch_sel: usize,
     pub commits: Vec<Commit>,
+    pub branch_commits: Vec<Commit>,
     pub stashes: Vec<Stash>,
     /// Index into the combined stashes-then-commits list.
     pub history_sel: usize,
@@ -440,6 +441,7 @@ impl State {
             branches: Vec::new(),
             branch_sel: 0,
             commits: Vec::new(),
+            branch_commits: Vec::new(),
             stashes: Vec::new(),
             history_sel: 0,
             filter: String::new(),

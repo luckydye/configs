@@ -52,7 +52,7 @@ With the filter focused (the starting state):
 | `esc` | clear the filter |
 | `ctrl-f` / `ctrl-p` | fetch / pull the selected project |
 | `shift-p` | push the selected project |
-| `ctrl-o` | open the branches panel |
+| `ctrl-o` | open the branches panel (selected branch's commits appear below) |
 | `ctrl-k` | command palette for the current panel |
 | `tab` | focus the history list (again for changes) |
 | `ctrl-c` | quit |
@@ -87,6 +87,8 @@ With the changes or diff panel focused:
 | `q` | quit |
 
 The working tree is the first entry in the History panel, followed by stashes and commits. Select an entry to preview its diff on the right, or go back to `Working tree` to see the selected file's diff. Commit and stash diffs show the file path first in the diff title, followed by the commit hash or stash reference. Stashes are selectable: focus the list with `tab`, move with `j`/`k`, and use `ctrl-k` for the selected stash's actions. The palette only shows stash actions for that selection, not every stash.
+
+Opening the branches panel replaces the project list with local branches. The selected branch's last twenty commits appear below it in the `Commits` list, so you can inspect a branch before checking it out or reviewing it.
 
 The palette lists only actions for the focused panel and the current selection, for example `stage notes.txt`, `stage src/`, `checkout feature`, or `pop stash@{0}`. Type to filter it, ↑/↓ to move, enter to run, esc to close.
 

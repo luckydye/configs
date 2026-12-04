@@ -166,6 +166,10 @@ pub fn last_commit(repo: &Path) -> i64 {
 }
 
 pub fn commits(repo: &Path) -> Result<Vec<Commit>, String> {
+    commits_for(repo, "HEAD")
+}
+
+pub fn commits_for(repo: &Path, revision: &str) -> Result<Vec<Commit>, String> {
     let output = run(
         repo,
         &[
@@ -174,6 +178,7 @@ pub fn commits(repo: &Path) -> Result<Vec<Commit>, String> {
             "-n",
             "20",
             "--pretty=format:%H%x09%an%x09%s",
+            revision,
         ],
     )?;
     let entries: Vec<(String, String, String)> = output

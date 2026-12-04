@@ -110,10 +110,10 @@ impl Controller {
         });
 
         let c = controller.clone();
-        controller.ui.branches.on_change(move |_cx, index| {
-            c.state.borrow_mut().branch_sel = index;
-            c.sync();
-        });
+        controller
+            .ui
+            .branches
+            .on_change(move |_cx, index| c.select_branch(index));
 
         let c = controller.clone();
         controller
@@ -592,9 +592,11 @@ impl Controller {
     }
 
     fn select_history(&self, index: usize) {
-        if index >= self.state.borrow().history_len() {
+        let state = self.state.borrow();
+        if state.nav != Nav::Projects || index >= state.history_len() {
             return;
         }
+        drop(state);
         self.state.borrow_mut().history_sel = index;
         self.ui.commits_view.focus();
         self.load_diff();
@@ -1245,8 +1247,33 @@ impl Controller {
                 return;
             }
         }
+        self.load_branch_commits();
         self.sync();
         self.ui.branches.focus();
+    }
+
+    fn select_branch(&self, index: usize) {
+        if self.state.borrow().branches.get(index).is_none() {
+            return;
+        }
+        self.state.borrow_mut().branch_sel = index;
+        self.load_branch_commits();
+        self.sync();
+    }
+
+    fn load_branch_commits(&self) {
+        let target = {
+            let state = self.state.borrow();
+            let Some(project) = state.selected_project() else {
+                return;
+            };
+            let Some(branch) = state.branches.get(state.branch_sel) else {
+                return;
+            };
+            (project.path.clone(), branch.name.clone())
+        };
+        let commits = git::commits_for(&target.0, &target.1).unwrap_or_default();
+        self.state.borrow_mut().branch_commits = commits;
     }
 
     fn start_review(&self) {

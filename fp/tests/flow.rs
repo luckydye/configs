@@ -747,3 +747,47 @@ fn review_files_use_a_compacted_tree() {
     assert!(screen.contains("b.php"), "{screen}");
     assert!(!screen.contains("src/deep/inner/b.php"), "{screen}");
 }
+
+#[test]
+fn branches_show_the_selected_branch_commits() {
+    let root = TempRoot::new("branch-commits");
+    let repo = repo(root.path(), "alpha");
+    git(&repo, &["checkout", "-qb", "feature"]);
+    fs::write(repo.join("feature.txt"), "feature\n").expect("write feature");
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "feature work"]);
+    git(&repo, &["checkout", "-q", "main"]);
+
+    let (app, controller) = app_for(root.path());
+    app.press("ctrl+o");
+    let (current, feature) = {
+        let state = controller.state();
+        let state = state.borrow();
+        (
+            state
+                .branches
+                .iter()
+                .position(|branch| branch.current)
+                .expect("current"),
+            state
+                .branches
+                .iter()
+                .position(|branch| branch.name == "feature")
+                .expect("feature"),
+        )
+    };
+    let screen = app.render().text();
+    assert!(
+        screen.contains("main") && screen.contains("feature"),
+        "{screen}"
+    );
+    assert!(!screen.contains("feature work"), "{screen}");
+
+    let key = if feature < current { "k" } else { "j" };
+    for _ in 0..current.abs_diff(feature) {
+        app.press(key);
+    }
+    let screen = app.render().text();
+    assert!(screen.contains("Commits"), "{screen}");
+    assert!(screen.contains("feature work"), "{screen}");
+}

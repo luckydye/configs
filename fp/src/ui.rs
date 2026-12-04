@@ -333,7 +333,7 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
     let focused = app.focused();
 
     let reviewing = state.nav == Nav::Review;
-    let (left_percent, left_max) = if reviewing { (26.0, 42) } else { (32.0, 50) };
+    let (left_percent, left_max) = if reviewing { (28.0, 44) } else { (32.0, 50) };
     ui.left
         .width(Length::Percent(left_percent))
         .max_width(Length::Cells(left_max as f32));
@@ -444,12 +444,23 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
     ui.projects.select((project_count > 0).then_some(display));
 
     let stash_count = state.stashes.len();
-    let total = state.history_len();
-    let show_commits = state.nav == Nav::Projects
-        && state.selected_project().is_some()
-        && (state.loading || total > 0);
+    let branch_mode = state.nav == Nav::Branches;
+    let total = if branch_mode {
+        state.branch_commits.len()
+    } else {
+        state.history_len()
+    };
+    let show_commits = if branch_mode {
+        state.selected_project().is_some() && !state.branches.is_empty()
+    } else {
+        state.nav == Nav::Projects
+            && state.selected_project().is_some()
+            && (state.loading || total > 0)
+    };
     ui.commits_row.visible(show_commits);
-    ui.commits_view.focusable(show_commits);
+    ui.commits_view.focusable(show_commits && !branch_mode);
+    ui.commits_label
+        .set_text(if branch_mode { "Commits" } else { "History" });
     let history_focused = focused
         .as_ref()
         .is_some_and(|focused| focused.is(&ui.commits_view));
@@ -458,13 +469,32 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
     } else {
         theme.muted
     });
-    let loading = state.loading && state.commits.is_empty() && state.stashes.is_empty();
+    let loading =
+        !branch_mode && state.loading && state.commits.is_empty() && state.stashes.is_empty();
     let selected = state.history_sel.min(total.saturating_sub(1));
     let current_branch = state
         .selected_project()
         .map(|project| project.branch().to_string())
         .unwrap_or_default();
     for (index, line) in ui.commit_lines.iter().enumerate() {
+        if branch_mode {
+            match state.branch_commits.get(index) {
+                Some(commit) => {
+                    let hash = format!("{:<8} ", commit.hash);
+                    let initials = format!("{:<3}", commit.initials);
+                    line.set_text(vec![
+                        hash.as_str().fg(theme.accent),
+                        initials.as_str().fg(theme.muted),
+                        commit.subject.as_str().fg(theme.foreground),
+                    ])
+                    .visible(true);
+                }
+                None => {
+                    line.visible(false);
+                }
+            }
+            continue;
+        }
         if loading && index == 1 {
             line.set_text("loading…".fg(theme.muted)).visible(true);
             continue;
@@ -544,7 +574,11 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
             }
         }
     }
-    let rows = total + usize::from(loading);
+    let rows = if branch_mode {
+        total.max(1)
+    } else {
+        total + usize::from(loading)
+    };
     ui.commits_view.height(Length::Cells(rows as f32));
 
     let change_nodes = state.change_nodes();
@@ -595,6 +629,9 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
     ui.branches.set_rows(branch_rows);
     ui.branches
         .select((branch_count > 0).then_some(state.branch_sel));
+    ui.branches
+        .grow(0.0)
+        .height(Length::Cells(branch_count.clamp(1, 12) as f32));
 
     let review_rows: Vec<[String; 2]> = state
         .review
