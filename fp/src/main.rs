@@ -13,11 +13,11 @@ fn project_root() -> PathBuf {
 }
 
 fn main() -> Result<()> {
-    let app = App::new(
-        AppOptions::default()
-            .with_theme(fp::ui::theme())
-            .with_title("fp"),
-    )?;
+    let mut options = AppOptions::default()
+        .with_theme(fp::ui::theme())
+        .with_title("fp");
+    options.palette_size = 16;
+    let app = App::new(options)?;
     let root = project_root();
     let cached = fp::cache::load(&root);
     let controller = Controller::new(&app, root, cached);

@@ -1,5 +1,6 @@
 use crate::state::{Confirm, Nav, Prompt, State};
 use opentui::prelude::*;
+use opentui::widget::DiffColors;
 
 /// Dims the panels behind the command palette.
 pub struct Scrim;
@@ -11,28 +12,51 @@ impl Component for Scrim {
     }
 }
 
-/// Minimal dark theme: terminal background, one blue accent, dim section labels.
+/// Terminal palette colors, so the UI follows the terminal's theme.
 pub fn theme() -> Theme {
     Theme {
         background: Color::TRANSPARENT,
         surface: Color::TRANSPARENT,
-        foreground: Color::hex(0xd0d0d0),
-        muted: Color::hex(0x6b6b6b),
-        accent: Color::hex(0x11aaff),
-        border: Color::hex(0x3a3a3a),
-        focus: Color::hex(0x11aaff),
-        selection_bg: Color::hex(0x264f78),
-        selection_fg: Color::hex(0xffffff),
-        highlight_bg: Color::hex(0x11aaff),
-        highlight_fg: Color::hex(0x000000),
+        foreground: Color::DEFAULT_FOREGROUND,
+        muted: Color::BRIGHT_BLACK,
+        accent: Color::BRIGHT_BLUE,
+        border: Color::BRIGHT_BLACK,
+        focus: Color::BRIGHT_BLUE,
+        selection_bg: Color::BLUE,
+        selection_fg: Color::DEFAULT_FOREGROUND,
+        highlight_bg: Color::BRIGHT_BLUE,
+        highlight_fg: Color::BLACK,
         input_bg: Color::TRANSPARENT,
         input_focused_bg: Color::TRANSPARENT,
-        cursor: Color::hex(0x11aaff),
-        track: Color::hex(0x333333),
-        thumb: Color::hex(0x666666),
-        success: Color::hex(0x22c55e),
-        warning: Color::hex(0xeab308),
-        error: Color::hex(0xef4444),
+        cursor: Color::BRIGHT_BLUE,
+        track: Color::BRIGHT_BLACK,
+        thumb: Color::WHITE,
+        success: Color::GREEN,
+        warning: Color::YELLOW,
+        error: Color::RED,
+    }
+}
+
+fn diff_colors(app: &App) -> DiffColors {
+    let light = app.palette().and_then(|palette| palette.mode()) == Some(ThemeMode::Light);
+    let (added_bg, removed_bg) = if light {
+        (Color::indexed(194), Color::indexed(224))
+    } else {
+        (Color::indexed(22), Color::indexed(52))
+    };
+    DiffColors {
+        line_number: Color::BRIGHT_BLACK,
+        line_number_bg: Color::TRANSPARENT,
+        added_bg,
+        removed_bg,
+        context_bg: Color::TRANSPARENT,
+        added_content_bg: None,
+        removed_content_bg: None,
+        context_content_bg: None,
+        added_sign: Color::GREEN,
+        removed_sign: Color::RED,
+        added_line_number_bg: Color::TRANSPARENT,
+        removed_line_number_bg: Color::TRANSPARENT,
     }
 }
 
@@ -157,7 +181,10 @@ pub fn build(app: &App) -> Ui {
         .height(1);
     let gap = Text::new(app, "").height(1);
     let diff_label = Text::new(app, "[3] Diff").fg(theme.muted).height(1);
-    let diff = Diff::new(app).line_numbers(false).grow(1.0);
+    let diff = Diff::new(app)
+        .line_numbers(false)
+        .colors(diff_colors(app))
+        .grow(1.0);
 
     let right = View::new(app)
         .column()
@@ -214,7 +241,7 @@ pub fn build(app: &App) -> Ui {
         .width(Length::Percent(64.0))
         .height(Length::Cells(10.0))
         .padding(1)
-        .bg(Color::hex(0x141414))
+        .bg(Color::DEFAULT_BACKGROUND)
         .child(&palette_label)
         .child(&palette_input)
         .child(&palette_list)
@@ -253,11 +280,18 @@ fn branch_color(branch: &str, current: &str, theme: &Theme) -> Color {
     if branch.is_empty() || branch == current {
         return theme.accent;
     }
-    const PALETTE: [u32; 6] = [0x22c55e, 0xeab308, 0xf472b6, 0x22d3ee, 0xf97316, 0xa78bfa];
+    const PALETTE: [Color; 6] = [
+        Color::GREEN,
+        Color::YELLOW,
+        Color::MAGENTA,
+        Color::CYAN,
+        Color::RED,
+        Color::BRIGHT_GREEN,
+    ];
     let hash = branch.bytes().fold(0u32, |hash, byte| {
         hash.wrapping_mul(31).wrapping_add(u32::from(byte))
     });
-    Color::hex(PALETTE[hash as usize % PALETTE.len()])
+    PALETTE[hash as usize % PALETTE.len()]
 }
 
 pub fn sync(app: &App, ui: &Ui, state: &State) {
