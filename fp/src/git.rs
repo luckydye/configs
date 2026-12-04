@@ -1,6 +1,8 @@
+use std::collections::HashMap;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 /// One raw entry of `git status --porcelain=v2`.
 #[derive(Clone, Debug)]
@@ -75,7 +77,9 @@ pub struct Stash {
 #[derive(Clone, Debug)]
 pub struct Commit {
     pub hash: String,
+    pub initials: String,
     pub subject: String,
+    pub branch: Option<String>,
 }
 
 fn run(repo: &Path, args: &[&str]) -> Result<String, String> {
@@ -158,18 +162,122 @@ pub fn last_commit(repo: &Path) -> i64 {
 pub fn commits(repo: &Path) -> Result<Vec<Commit>, String> {
     let output = run(
         repo,
-        &["--no-pager", "log", "-n", "20", "--pretty=format:%h%x09%s"],
+        &[
+            "--no-pager",
+            "log",
+            "-n",
+            "20",
+            "--pretty=format:%H%x09%an%x09%s",
+        ],
     )?;
-    Ok(output
+    let entries: Vec<(String, String, String)> = output
         .lines()
         .map(|line| {
-            let mut fields = line.splitn(2, '\t');
-            Commit {
-                hash: fields.next().unwrap_or("").to_string(),
-                subject: fields.next().unwrap_or("").to_string(),
-            }
+            let mut fields = line.splitn(3, '\t');
+            (
+                fields.next().unwrap_or("").to_string(),
+                fields.next().unwrap_or("").to_string(),
+                fields.next().unwrap_or("").to_string(),
+            )
+        })
+        .collect();
+    let hashes: Vec<&str> = entries.iter().map(|(hash, _, _)| hash.as_str()).collect();
+    let branches = branch_names(repo, &hashes);
+    let current = current_branch(repo);
+    Ok(entries
+        .into_iter()
+        .map(|(hash, author, subject)| Commit {
+            hash: hash.chars().take(8).collect(),
+            initials: initials(&author),
+            subject,
+            branch: branches.get(&hash).cloned().or_else(|| current.clone()),
         })
         .collect())
+}
+
+fn current_branch(repo: &Path) -> Option<String> {
+    run(repo, &["rev-parse", "--abbrev-ref", "HEAD"])
+        .ok()
+        .map(|output| output.trim().to_string())
+        .filter(|branch| !branch.is_empty() && branch != "HEAD")
+}
+
+fn branch_names(repo: &Path, hashes: &[&str]) -> HashMap<String, String> {
+    if hashes.is_empty() {
+        return HashMap::new();
+    }
+    let input = format!("{}\n", hashes.join("\n"));
+    let Ok(output) = run_input(
+        repo,
+        &["name-rev", "--refs=refs/heads/*", "--annotate-stdin"],
+        &input,
+    ) else {
+        return HashMap::new();
+    };
+    let mut names = HashMap::new();
+    for line in output.lines() {
+        let Some((hash, name)) = line.split_once(" (") else {
+            continue;
+        };
+        let name = name.trim_end_matches(')');
+        let branch = name
+            .split(|character| character == '~' || character == '^')
+            .next()
+            .unwrap_or(name);
+        let branch = branch.strip_prefix("refs/heads/").unwrap_or(branch);
+        if branch != "undefined" {
+            names.insert(hash.to_string(), branch.to_string());
+        }
+    }
+    names
+}
+
+fn initials(name: &str) -> String {
+    let words: Vec<&str> = name.split_whitespace().collect();
+    let first = words.first().and_then(|word| word.chars().next());
+    let last = words.last().and_then(|word| word.chars().next());
+    let mut initials = String::new();
+    if let Some(character) = first {
+        initials.extend(character.to_uppercase());
+    }
+    if last != first
+        && let Some(character) = last
+    {
+        initials.extend(character.to_uppercase());
+    }
+    initials
+}
+
+fn run_input(repo: &Path, args: &[&str], input: &str) -> Result<String, String> {
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("git {}: {error}", args.join(" ")))?;
+    child
+        .stdin
+        .take()
+        .expect("git stdin")
+        .write_all(input.as_bytes())
+        .map_err(|error| format!("git {}: {error}", args.join(" ")))?;
+    let output = child
+        .wait_with_output()
+        .map_err(|error| format!("git {}: {error}", args.join(" ")))?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let message = stderr.trim();
+        if message.is_empty() {
+            Err(format!("git {} failed", args.join(" ")))
+        } else {
+            Err(message.to_string())
+        }
+    }
 }
 
 pub fn parse_snapshot(output: &str) -> Result<Snapshot, String> {

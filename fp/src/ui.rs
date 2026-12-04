@@ -44,7 +44,8 @@ pub struct Ui {
     pub branches: Table,
     pub stashes: Table,
     pub files: Table,
-    pub commits: Table,
+    pub commits_view: View,
+    pub commit_lines: Vec<Text>,
     pub commits_label: Text,
     pub commits_row: View,
     pub diff: Diff,
@@ -120,18 +121,18 @@ pub fn build(app: &App) -> Ui {
         .child(&filter)
         .child(&Text::new(app, "").height(1));
     let commits_label = Text::new(app, "[4] Commits").fg(theme.muted).height(1);
-    let commits = Table::new(app)
-        .set_columns([
-            Column::new("commit").width(ColumnWidth::Cells(8)),
-            Column::new("subject"),
-        ])
-        .show_header(false)
-        .height(1);
+    let commits_view = View::new(app).column();
+    let mut commit_lines = Vec::new();
+    for _ in 0..20 {
+        let line = Text::new(app, "").height(1).truncate(true);
+        commits_view.add(&line);
+        commit_lines.push(line);
+    }
     let commits_row = View::new(app)
         .column()
         .child(&Text::new(app, "").height(1))
         .child(&commits_label)
-        .child(&commits);
+        .child(&commits_view);
 
     let left = View::new(app)
         .column()
@@ -227,7 +228,8 @@ pub fn build(app: &App) -> Ui {
         branches,
         stashes,
         files,
-        commits,
+        commits_view,
+        commit_lines,
         commits_label,
         commits_row,
         diff,
@@ -245,6 +247,17 @@ pub fn build(app: &App) -> Ui {
         palette_input,
         palette_list,
     }
+}
+
+fn branch_color(branch: &str, current: &str, theme: &Theme) -> Color {
+    if branch.is_empty() || branch == current {
+        return theme.accent;
+    }
+    const PALETTE: [u32; 6] = [0x22c55e, 0xeab308, 0xf472b6, 0x22d3ee, 0xf97316, 0xa78bfa];
+    let hash = branch.bytes().fold(0u32, |hash, byte| {
+        hash.wrapping_mul(31).wrapping_add(u32::from(byte))
+    });
+    Color::hex(PALETTE[hash as usize % PALETTE.len()])
 }
 
 pub fn sync(app: &App, ui: &Ui, state: &State) {
@@ -357,15 +370,30 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
 
     let show_commits = state.nav == Nav::Projects && !state.commits.is_empty();
     ui.commits_row.visible(show_commits);
-    ui.commits.focusable(false);
-    let commit_rows: Vec<[String; 2]> = state
-        .commits
-        .iter()
-        .map(|commit| [commit.hash.clone(), commit.subject.clone()])
-        .collect();
-    ui.commits.set_rows(commit_rows);
-    ui.commits.select(None);
-    ui.commits
+    let current_branch = state
+        .selected_project()
+        .map(|project| project.branch().to_string())
+        .unwrap_or_default();
+    for (index, line) in ui.commit_lines.iter().enumerate() {
+        match state.commits.get(index) {
+            Some(commit) => {
+                let branch = commit.branch.as_deref().unwrap_or(&current_branch);
+                let color = branch_color(branch, &current_branch, &theme);
+                let hash = format!("{:<8} ", commit.hash);
+                let initials = format!("{:<3}", commit.initials);
+                line.set_text(vec![
+                    hash.as_str().fg(color),
+                    initials.as_str().fg(theme.muted),
+                    commit.subject.as_str().fg(theme.foreground),
+                ])
+                .visible(true);
+            }
+            None => {
+                line.visible(false);
+            }
+        }
+    }
+    ui.commits_view
         .height(Length::Cells(state.commits.len().clamp(1, 20) as f32));
 
     let file_rows: Vec<[String; 2]> = state

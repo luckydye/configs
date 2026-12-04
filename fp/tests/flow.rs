@@ -426,3 +426,17 @@ fn separator_sits_between_recent_and_old_projects() {
         "recent"
     );
 }
+
+#[test]
+fn commits_carry_author_initials_and_branch() {
+    let root = TempRoot::new("commit-meta");
+    let repo = repo(root.path(), "alpha");
+    let branch = git(&repo, &["rev-parse", "--abbrev-ref", "HEAD"])
+        .trim()
+        .to_string();
+    let commits = fp::git::commits(&repo).expect("commits");
+    assert_eq!(commits[0].initials, "T");
+    assert_eq!(commits[0].subject, "init");
+    assert_eq!(commits[0].branch.as_deref(), Some(branch.as_str()));
+    assert!(commits[0].hash.len() <= 8 && !commits[0].hash.is_empty());
+}
