@@ -44,6 +44,9 @@ pub struct Ui {
     pub branches: Table,
     pub stashes: Table,
     pub files: Table,
+    pub commits: Table,
+    pub commits_label: Text,
+    pub commits_row: View,
     pub diff: Diff,
     pub projects_label: Text,
     pub files_label: Text,
@@ -116,6 +119,20 @@ pub fn build(app: &App) -> Ui {
         .column()
         .child(&filter)
         .child(&Text::new(app, "").height(1));
+    let commits_label = Text::new(app, "[4] Commits").fg(theme.muted).height(1);
+    let commits = Table::new(app)
+        .set_columns([
+            Column::new("commit").width(ColumnWidth::Cells(8)),
+            Column::new("subject"),
+        ])
+        .show_header(false)
+        .height(1);
+    let commits_row = View::new(app)
+        .column()
+        .child(&Text::new(app, "").height(1))
+        .child(&commits_label)
+        .child(&commits);
+
     let left = View::new(app)
         .column()
         .width(Length::Percent(32.0))
@@ -124,7 +141,8 @@ pub fn build(app: &App) -> Ui {
         .child(&filter_row)
         .child(&projects)
         .child(&branches)
-        .child(&stashes);
+        .child(&stashes)
+        .child(&commits_row);
     branches.visible(false);
     stashes.visible(false);
 
@@ -209,6 +227,9 @@ pub fn build(app: &App) -> Ui {
         branches,
         stashes,
         files,
+        commits,
+        commits_label,
+        commits_row,
         diff,
         projects_label,
         files_label,
@@ -285,7 +306,7 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
     );
     ui.projects.set_columns(columns);
 
-    let project_rows: Vec<Vec<String>> = state
+    let mut project_rows: Vec<Vec<String>> = state
         .visible
         .iter()
         .map(|&index| {
@@ -312,10 +333,40 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
             row
         })
         .collect();
+    let name_width = left_width
+        .saturating_sub(if branch_width.is_some() { 20 } else { 5 })
+        .saturating_sub(1) as usize;
+    let recent = state.recent_count();
+    let separator = recent > 0 && recent < project_rows.len() && name_width > 0;
+    if separator {
+        let mut row = vec!["─".repeat(name_width)];
+        if branch_width.is_some() {
+            row.push(String::new());
+        }
+        row.push(String::new());
+        project_rows.insert(recent, row);
+    }
     let project_count = project_rows.len();
     ui.projects.set_rows(project_rows);
-    ui.projects
-        .select((project_count > 0).then_some(state.project_sel));
+    let display = if separator && state.project_sel >= recent {
+        state.project_sel + 1
+    } else {
+        state.project_sel
+    };
+    ui.projects.select((project_count > 0).then_some(display));
+
+    let show_commits = state.nav == Nav::Projects && !state.commits.is_empty();
+    ui.commits_row.visible(show_commits);
+    ui.commits.focusable(false);
+    let commit_rows: Vec<[String; 2]> = state
+        .commits
+        .iter()
+        .map(|commit| [commit.hash.clone(), commit.subject.clone()])
+        .collect();
+    ui.commits.set_rows(commit_rows);
+    ui.commits.select(None);
+    ui.commits
+        .height(Length::Cells(state.commits.len().clamp(1, 20) as f32));
 
     let file_rows: Vec<[String; 2]> = state
         .files

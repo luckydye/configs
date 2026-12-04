@@ -72,6 +72,12 @@ pub struct Stash {
     pub message: String,
 }
 
+#[derive(Clone, Debug)]
+pub struct Commit {
+    pub hash: String,
+    pub subject: String,
+}
+
 fn run(repo: &Path, args: &[&str]) -> Result<String, String> {
     let output = Command::new("git")
         .arg("-C")
@@ -130,6 +136,40 @@ pub fn status_raw(repo: &Path) -> Result<String, String> {
 
 pub fn snapshot(repo: &Path) -> Result<Snapshot, String> {
     parse_snapshot(&status_raw(repo)?)
+}
+
+/// Unix time of the newest commit on any local branch, or 0 for a repository without commits.
+pub fn last_commit(repo: &Path) -> i64 {
+    run(
+        repo,
+        &[
+            "for-each-ref",
+            "--sort=-committerdate",
+            "--count=1",
+            "--format=%(committerdate:unix)",
+            "refs/heads",
+        ],
+    )
+    .ok()
+    .and_then(|output| output.trim().parse().ok())
+    .unwrap_or(0)
+}
+
+pub fn commits(repo: &Path) -> Result<Vec<Commit>, String> {
+    let output = run(
+        repo,
+        &["--no-pager", "log", "-n", "20", "--pretty=format:%h%x09%s"],
+    )?;
+    Ok(output
+        .lines()
+        .map(|line| {
+            let mut fields = line.splitn(2, '\t');
+            Commit {
+                hash: fields.next().unwrap_or("").to_string(),
+                subject: fields.next().unwrap_or("").to_string(),
+            }
+        })
+        .collect())
 }
 
 pub fn parse_snapshot(output: &str) -> Result<Snapshot, String> {

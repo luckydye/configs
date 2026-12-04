@@ -23,8 +23,7 @@ impl Controller {
         let state = Rc::new(RefCell::new(State::new(root)));
         if !cached.is_empty() {
             let mut state = state.borrow_mut();
-            state.projects = cached;
-            state.apply_filter();
+            state.replace_projects(cached, None);
             state.load_files();
             state.file_sel = 0;
         }
@@ -36,6 +35,7 @@ impl Controller {
         });
         Self::bind(&controller);
         controller.load_diff();
+        controller.load_commits();
         controller.sync();
         controller
     }
@@ -471,19 +471,37 @@ impl Controller {
         self.sync();
     }
 
-    fn select_project(&self, index: usize) {
-        {
-            let mut state = self.state.borrow_mut();
-            if index >= state.visible.len() {
+    fn select_project(&self, display: usize) {
+        let target = {
+            let state = self.state.borrow();
+            let count = state.visible.len();
+            if count == 0 {
                 return;
             }
-            state.project_sel = index;
+            let recent = state.recent_count();
+            let separator = recent > 0 && recent < count;
+            if separator && display == recent {
+                if state.project_sel < recent {
+                    recent
+                } else {
+                    recent - 1
+                }
+            } else if separator && display > recent {
+                (display - 1).min(count - 1)
+            } else {
+                display.min(count - 1)
+            }
+        };
+        {
+            let mut state = self.state.borrow_mut();
+            state.project_sel = target;
             state.load_files();
             state.file_sel = 0;
             state.diff.clear();
             state.diff_label.clear();
         }
         self.load_diff();
+        self.load_commits();
         self.sync();
     }
 
@@ -527,6 +545,14 @@ impl Controller {
         }
     }
 
+    fn load_commits(&self) {
+        let commits = self
+            .current_repo()
+            .and_then(|repo| git::commits(&repo).ok())
+            .unwrap_or_default();
+        self.state.borrow_mut().commits = commits;
+    }
+
     fn set_filter(&self, filter: String) {
         let before = self
             .state
@@ -552,6 +578,7 @@ impl Controller {
                 state.diff_label.clear();
             }
             self.load_diff();
+            self.load_commits();
         }
         self.sync();
     }
@@ -608,7 +635,7 @@ impl Controller {
                 Ok(summary) => controller.state.borrow_mut().message(summary, false),
                 Err(error) => controller.state.borrow_mut().message(error, true),
             }
-            controller.refresh_current(None);
+            controller.refresh_path(&repo, None);
         });
     }
 
@@ -727,7 +754,7 @@ impl Controller {
                 }
             }
             controller.reload_branches(&target.0);
-            controller.refresh_current(None);
+            controller.refresh_path(&target.0, None);
         });
     }
 
@@ -757,7 +784,7 @@ impl Controller {
                 Ok(summary) => controller.state.borrow_mut().message(summary, false),
                 Err(error) => controller.state.borrow_mut().message(error, true),
             }
-            controller.refresh_current(None);
+            controller.refresh_path(&repo, None);
         });
     }
 
@@ -778,7 +805,7 @@ impl Controller {
                 Err(error) => controller.state.borrow_mut().message(error, true),
             }
             controller.reload_stashes(&repo);
-            controller.refresh_current(None);
+            controller.refresh_path(&repo, None);
         });
     }
 
@@ -799,7 +826,7 @@ impl Controller {
                 Err(error) => controller.state.borrow_mut().message(error, true),
             }
             controller.reload_stashes(&repo);
-            controller.refresh_current(None);
+            controller.refresh_path(&repo, None);
         });
     }
 
@@ -864,16 +891,30 @@ impl Controller {
                     return;
                 }
             }
-            controller.refresh_current(keep);
+            controller.refresh_path(&repo, keep);
         });
     }
 
     fn refresh_current(&self, keep: Option<String>) {
-        let Some(index) = self.state.borrow().selected_project_index() else {
+        let Some(path) = self.current_repo() else {
             return;
         };
-        let path = self.state.borrow().projects[index].path.clone();
-        match git::snapshot(&path) {
+        self.refresh_path(&path, keep);
+    }
+
+    /// Refreshes one repository, whether or not it is still the selected one.
+    fn refresh_path(&self, path: &Path, keep: Option<String>) {
+        let Some(index) = self
+            .state
+            .borrow()
+            .projects
+            .iter()
+            .position(|project| project.path == path)
+        else {
+            return;
+        };
+        let last_commit = git::last_commit(path);
+        match git::snapshot(path) {
             Ok(snapshot) => {
                 let mut state = self.state.borrow_mut();
                 state.projects[index].snapshot = Some(snapshot);
@@ -884,6 +925,20 @@ impl Controller {
                 state.projects[index].error = Some(error.clone());
                 state.message(error, true);
             }
+        }
+        {
+            let mut state = self.state.borrow_mut();
+            state.projects[index].last_commit = last_commit;
+            state.sort_projects();
+        }
+        let selected = self
+            .state
+            .borrow()
+            .selected_project()
+            .map(|project| project.path.clone());
+        if selected.as_deref() != Some(path) {
+            self.sync();
+            return;
         }
         {
             let mut state = self.state.borrow_mut();
@@ -900,6 +955,7 @@ impl Controller {
             state.diff_label.clear();
         }
         self.load_diff();
+        self.load_commits();
         self.sync();
     }
 
@@ -930,23 +986,15 @@ impl Controller {
             .map(|project| project.path.clone());
         {
             let mut state = self.state.borrow_mut();
-            state.projects = projects.to_vec();
+            state.replace_projects(projects.to_vec(), selected);
             state.scanning = false;
-            state.apply_filter();
-            if let Some(path) = selected
-                && let Some(index) = state
-                    .visible
-                    .iter()
-                    .position(|index| state.projects[*index].path == path)
-            {
-                state.project_sel = index;
-            }
             state.load_files();
             state.file_sel = 0;
             state.diff.clear();
             state.diff_label.clear();
         }
         self.load_diff();
+        self.load_commits();
         self.sync();
     }
 

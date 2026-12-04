@@ -23,11 +23,15 @@ This downloads the pinned OpenTUI native archive into `~/.cache/fp` and builds `
  configs       main   ↑1   ●3
  taskfiles     main                [3] Diff · src/main.rs
  ...                               ...
+                                   [4] Commits
+                                   a1b2c3d recent work
 ```
 
 The filter is the single focus stop for the project list. It starts focused, typing filters, and ↑/↓ move the list without leaving it. The list itself never takes focus; `tab` goes straight to the changes panel.
 
 Section labels turn blue when their panel has focus.
+
+Projects are ordered by the newest commit on any local branch. A rule separates projects active in the last 14 days from older ones. `[4] Commits` shows the last twenty commits on the current branch.
 
 ## Keys
 

@@ -1,5 +1,6 @@
-use crate::git::{self, Branch, FileRow, Snapshot, Stash};
+use crate::git::{self, Branch, Commit, FileRow, Snapshot, Stash};
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Nav {
@@ -135,17 +136,20 @@ pub struct Project {
     pub error: Option<String>,
     /// The raw `git status` output, reused to write the startup cache.
     pub raw: String,
+    /// Unix time of the newest commit, for sorting by recent activity.
+    pub last_commit: i64,
 }
 
 impl Project {
     pub fn load(path: PathBuf, root: &Path) -> Self {
+        let last_commit = git::last_commit(&path);
         match git::status_raw(&path) {
-            Ok(raw) => Self::from_raw(path, root, raw),
-            Err(error) => Self::with_error(path, root, error),
+            Ok(raw) => Self::from_raw(path, root, raw, last_commit),
+            Err(error) => Self::with_error(path, root, error, last_commit),
         }
     }
 
-    pub fn from_raw(path: PathBuf, root: &Path, raw: String) -> Self {
+    pub fn from_raw(path: PathBuf, root: &Path, raw: String, last_commit: i64) -> Self {
         let label = Self::label(&path, root);
         match git::parse_snapshot(&raw) {
             Ok(snapshot) => Self {
@@ -154,6 +158,7 @@ impl Project {
                 snapshot: Some(snapshot),
                 error: None,
                 raw,
+                last_commit,
             },
             Err(error) => Self {
                 label,
@@ -161,11 +166,12 @@ impl Project {
                 snapshot: None,
                 error: Some(error),
                 raw,
+                last_commit,
             },
         }
     }
 
-    fn with_error(path: PathBuf, root: &Path, error: String) -> Self {
+    fn with_error(path: PathBuf, root: &Path, error: String, last_commit: i64) -> Self {
         let label = Self::label(&path, root);
         Self {
             label,
@@ -173,6 +179,7 @@ impl Project {
             snapshot: None,
             error: Some(error),
             raw: String::new(),
+            last_commit,
         }
     }
 
@@ -228,6 +235,7 @@ pub struct State {
     pub nav: Nav,
     pub branches: Vec<Branch>,
     pub branch_sel: usize,
+    pub commits: Vec<Commit>,
     pub stashes: Vec<Stash>,
     pub stash_sel: usize,
     pub filter: String,
@@ -253,6 +261,7 @@ impl State {
             nav: Nav::Projects,
             branches: Vec::new(),
             branch_sel: 0,
+            commits: Vec::new(),
             stashes: Vec::new(),
             stash_sel: 0,
             filter: String::new(),
@@ -280,8 +289,42 @@ impl State {
     }
 
     pub fn apply_filter(&mut self) {
+        let selected = self.selected_project().map(|project| project.path.clone());
+        self.rebuild_visible(selected);
+    }
+
+    /// How many visible projects were modified within the last 14 days.
+    /// Projects are sorted newest first, so they form a prefix of `visible`.
+    pub fn recent_count(&self) -> usize {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_secs() as i64)
+            .unwrap_or(0);
+        let cutoff = now - 14 * 24 * 60 * 60;
+        self.visible
+            .iter()
+            .take_while(|index| self.projects[**index].last_commit >= cutoff)
+            .count()
+    }
+
+    pub fn replace_projects(&mut self, projects: Vec<Project>, selected: Option<PathBuf>) {
+        self.projects = projects;
+        self.rebuild_visible(selected);
+    }
+
+    /// Most recently committed first, with the label as a stable tie-breaker.
+    pub fn sort_projects(&mut self) {
+        let selected = self.selected_project().map(|project| project.path.clone());
+        self.projects.sort_by(|a, b| {
+            b.last_commit
+                .cmp(&a.last_commit)
+                .then_with(|| a.label.cmp(&b.label))
+        });
+        self.rebuild_visible(selected);
+    }
+
+    fn rebuild_visible(&mut self, selected: Option<PathBuf>) {
         let needle = self.filter.to_lowercase();
-        let selected = self.selected_project_index();
         self.visible = self
             .projects
             .iter()
@@ -292,10 +335,10 @@ impl State {
             .map(|(index, _)| index)
             .collect();
         self.project_sel = selected
-            .and_then(|index| {
+            .and_then(|path| {
                 self.visible
                     .iter()
-                    .position(|candidate| *candidate == index)
+                    .position(|index| self.projects[*index].path == path)
             })
             .unwrap_or(0)
             .min(self.visible.len().saturating_sub(1));
@@ -348,6 +391,10 @@ pub fn scan(root: &Path) -> Vec<Project> {
         }
     });
     let mut projects = projects.into_inner().expect("scan results");
-    projects.sort_by(|a, b| a.label.cmp(&b.label));
+    projects.sort_by(|a, b| {
+        b.last_commit
+            .cmp(&a.last_commit)
+            .then_with(|| a.label.cmp(&b.label))
+    });
     projects
 }

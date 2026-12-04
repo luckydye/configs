@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
@@ -31,10 +32,12 @@ impl Drop for TempRoot {
     }
 }
 
-fn git(dir: &Path, args: &[&str]) -> String {
+fn git_at(dir: &Path, args: &[&str], date: &str) -> String {
     let output = Command::new("git")
         .arg("-C")
         .arg(dir)
+        .env("GIT_AUTHOR_DATE", date)
+        .env("GIT_COMMITTER_DATE", date)
         .args(args)
         .output()
         .expect("run git");
@@ -44,6 +47,10 @@ fn git(dir: &Path, args: &[&str]) -> String {
         String::from_utf8_lossy(&output.stderr)
     );
     String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    git_at(dir, args, "2020-01-01T00:00:00Z")
 }
 
 fn repo(root: &Path, name: &str) -> PathBuf {
@@ -84,6 +91,8 @@ fn review_shows_projects_files_and_diff() {
     assert!(screen.contains("notes.txt"), "{screen}");
     assert!(screen.contains("fresh.txt"), "{screen}");
     assert!(screen.contains("two"), "diff is not on screen:\n{screen}");
+    assert!(screen.contains("[4] Commits"), "{screen}");
+    assert!(screen.contains("init"), "{screen}");
 }
 
 #[test]
@@ -339,6 +348,7 @@ fn cache_round_trips_and_preloads_the_list() {
     assert_eq!(cached.len(), 1);
     assert_eq!(cached[0].label, "alpha");
     assert_eq!(cached[0].change_count(), projects[0].change_count());
+    assert!(cached[0].last_commit > 0);
 
     let app = TestApp::new(160, 42);
     let _controller = Controller::new(&app, root.path().to_path_buf(), cached);
@@ -348,4 +358,71 @@ fn cache_round_trips_and_preloads_the_list() {
     assert!(!screen.contains("scanning"), "{screen}");
 
     fp::cache::clear(root.path());
+}
+
+#[test]
+fn projects_sort_by_last_commit_descending() {
+    let root = TempRoot::new("sort");
+    repo(root.path(), "alpha");
+    let zeta = repo(root.path(), "zeta");
+    fs::write(zeta.join("notes.txt"), "newer\n").expect("write notes");
+    git(&zeta, &["add", "."]);
+    git_at(&zeta, &["commit", "-qm", "newer"], "2024-01-01T00:00:00Z");
+
+    let projects = fp::state::scan(root.path());
+    assert_eq!(projects[0].label, "zeta");
+    assert_eq!(projects[1].label, "alpha");
+    assert!(projects[0].last_commit > projects[1].last_commit);
+}
+
+#[test]
+fn separator_sits_between_recent_and_old_projects() {
+    let root = TempRoot::new("separator");
+    repo(root.path(), "old");
+    let recent = repo(root.path(), "recent");
+    fs::write(recent.join("notes.txt"), "recent\n").expect("write notes");
+    git(&recent, &["add", "."]);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock")
+        .as_secs();
+    git_at(
+        &recent,
+        &["commit", "-qm", "recent"],
+        &format!("@{now} +0000"),
+    );
+
+    let (app, controller) = app_for(root.path());
+    assert_eq!(
+        controller
+            .state()
+            .borrow()
+            .selected_project()
+            .expect("selected")
+            .label,
+        "recent"
+    );
+    let screen = app.render().text();
+    assert!(screen.lines().any(|line| line.contains('─')), "{screen}");
+
+    app.press("down");
+    assert_eq!(
+        controller
+            .state()
+            .borrow()
+            .selected_project()
+            .expect("selected")
+            .label,
+        "old"
+    );
+    app.press("up");
+    assert_eq!(
+        controller
+            .state()
+            .borrow()
+            .selected_project()
+            .expect("selected")
+            .label,
+        "recent"
+    );
 }
