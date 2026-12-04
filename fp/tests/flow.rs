@@ -1,0 +1,351 @@
+use fp::controller::Controller;
+use fp::state::Nav;
+use opentui::testing::TestApp;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+static NEXT: AtomicU32 = AtomicU32::new(0);
+
+struct TempRoot(PathBuf);
+
+impl TempRoot {
+    fn new(name: &str) -> Self {
+        let counter = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path =
+            std::env::temp_dir().join(format!("fp-test-{name}-{}-{counter}", std::process::id()));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).expect("temp root");
+        Self(path)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempRoot {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .expect("run git");
+    assert!(
+        output.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn repo(root: &Path, name: &str) -> PathBuf {
+    let path = root.join(name);
+    fs::create_dir_all(&path).expect("repo dir");
+    git(&path, &["init", "-q"]);
+    git(&path, &["config", "user.name", "Test"]);
+    git(&path, &["config", "user.email", "test@example.com"]);
+    git(&path, &["config", "commit.gpgsign", "false"]);
+    fs::write(path.join("notes.txt"), "one\n").expect("write notes");
+    git(&path, &["add", "."]);
+    git(&path, &["commit", "-qm", "init"]);
+    path
+}
+
+fn modified(root: &Path) -> PathBuf {
+    let repo = repo(root, "alpha");
+    fs::write(repo.join("notes.txt"), "one\ntwo\n").expect("modify notes");
+    fs::write(repo.join("fresh.txt"), "new\n").expect("write fresh");
+    repo
+}
+
+fn app_for(root: &Path) -> (TestApp, std::rc::Rc<Controller>) {
+    let app = TestApp::new(160, 42);
+    let controller = Controller::new(&app, root.to_path_buf(), Vec::new());
+    controller.load_blocking();
+    (app, controller)
+}
+
+#[test]
+fn review_shows_projects_files_and_diff() {
+    let root = TempRoot::new("review");
+    modified(root.path());
+    let (app, _controller) = app_for(root.path());
+
+    let screen = app.render().text();
+    assert!(screen.contains("alpha"), "{screen}");
+    assert!(screen.contains("notes.txt"), "{screen}");
+    assert!(screen.contains("fresh.txt"), "{screen}");
+    assert!(screen.contains("two"), "diff is not on screen:\n{screen}");
+}
+
+#[test]
+fn stage_then_unstage_a_file() {
+    let root = TempRoot::new("stage");
+    let repo = modified(root.path());
+    let (app, _controller) = app_for(root.path());
+
+    app.press("tab");
+    app.press("space");
+    assert!(git(&repo, &["diff", "--cached", "--name-only"]).contains("notes.txt"));
+
+    app.press("space");
+    assert!(!git(&repo, &["diff", "--cached", "--name-only"]).contains("notes.txt"));
+}
+
+#[test]
+fn commit_typed_message() {
+    let root = TempRoot::new("commit");
+    let repo = modified(root.path());
+    let (app, _controller) = app_for(root.path());
+
+    app.press("tab");
+    app.press("space");
+    app.press("c");
+    app.type_text("add second line");
+    app.press("enter");
+
+    assert_eq!(
+        git(&repo, &["log", "-1", "--pretty=%s"]).trim(),
+        "add second line"
+    );
+}
+
+#[test]
+fn filter_narrows_projects_and_branch_panel_toggles() {
+    let root = TempRoot::new("filter");
+    repo(root.path(), "alpha");
+    repo(root.path(), "beta");
+    let (app, controller) = app_for(root.path());
+    assert_eq!(controller.state().borrow().visible.len(), 2);
+
+    app.type_text("bet");
+    let state = controller.state();
+    assert_eq!(state.borrow().visible.len(), 1);
+    assert!(app.render().text().contains("beta"));
+
+    app.press("tab");
+    app.press("b");
+    assert!(matches!(state.borrow().nav, Nav::Branches));
+    app.press("esc");
+    assert!(matches!(state.borrow().nav, Nav::Projects));
+}
+
+#[test]
+fn discard_asks_before_touching_the_worktree() {
+    let root = TempRoot::new("discard");
+    let repo = modified(root.path());
+    let (app, _controller) = app_for(root.path());
+
+    app.press("tab");
+    app.press("d");
+    app.press("n");
+    assert_eq!(
+        fs::read_to_string(repo.join("notes.txt")).expect("read notes"),
+        "one\ntwo\n"
+    );
+
+    app.press("d");
+    app.press("y");
+    assert_eq!(
+        fs::read_to_string(repo.join("notes.txt")).expect("read notes"),
+        "one\n"
+    );
+}
+
+#[test]
+fn stash_all_then_pop() {
+    let root = TempRoot::new("stash");
+    let repo = modified(root.path());
+    let (app, _controller) = app_for(root.path());
+
+    app.press("tab");
+    app.press("S");
+    assert!(git(&repo, &["stash", "list"]).contains("stash@{0}"));
+
+    app.press("z");
+    app.press("enter");
+    let notes = fs::read_to_string(repo.join("notes.txt")).expect("read notes");
+    let status = git(&repo, &["status", "--short"]);
+    let stashes = git(&repo, &["stash", "list"]);
+    assert_eq!(notes, "one\ntwo\n", "status:\n{status}stashes:\n{stashes}");
+}
+
+#[test]
+fn branch_panel_checks_out_the_selected_branch() {
+    let root = TempRoot::new("branch");
+    let repo = repo(root.path(), "alpha");
+    git(&repo, &["branch", "feature"]);
+    let (app, controller) = app_for(root.path());
+
+    app.press("tab");
+    app.press("b");
+    let (current, feature) = {
+        let state = controller.state();
+        let state = state.borrow();
+        (
+            state
+                .branches
+                .iter()
+                .position(|branch| branch.current)
+                .expect("current branch"),
+            state
+                .branches
+                .iter()
+                .position(|branch| branch.name == "feature")
+                .expect("feature branch"),
+        )
+    };
+    let key = if feature < current { "k" } else { "j" };
+    for _ in 0..current.abs_diff(feature) {
+        app.press(key);
+    }
+    app.press("enter");
+
+    assert_eq!(git(&repo, &["branch", "--show-current"]).trim(), "feature");
+}
+
+#[test]
+fn enter_hands_the_selected_project_to_fp_session() {
+    let root = TempRoot::new("launch");
+    repo(root.path(), "alpha");
+    repo(root.path(), "beta");
+    let (app, controller) = app_for(root.path());
+
+    app.press("down");
+    app.press("enter");
+
+    let pending = controller
+        .state()
+        .borrow()
+        .pending_launch
+        .clone()
+        .expect("pending launch");
+    assert!(pending.ends_with("beta"), "{}", pending.display());
+    assert!(app.is_quitting());
+}
+
+#[test]
+fn arrows_move_the_projects_while_the_filter_has_focus() {
+    let root = TempRoot::new("filter-nav");
+    repo(root.path(), "alpha");
+    repo(root.path(), "beta");
+    repo(root.path(), "gamma");
+    let (app, controller) = app_for(root.path());
+
+    app.press("down");
+    assert_eq!(controller.state().borrow().project_sel, 1);
+    app.press("up");
+    assert_eq!(controller.state().borrow().project_sel, 0);
+
+    app.type_text("ga");
+    assert_eq!(controller.state().borrow().visible.len(), 1);
+    assert_eq!(
+        controller
+            .state()
+            .borrow()
+            .selected_project()
+            .unwrap()
+            .label,
+        "gamma"
+    );
+
+    app.press("esc");
+    assert!(controller.state().borrow().filter.is_empty());
+}
+
+#[test]
+fn palette_shows_actions_for_the_focused_panel_and_runs_one() {
+    let root = TempRoot::new("palette");
+    let repo = modified(root.path());
+    let (app, controller) = app_for(root.path());
+
+    app.press("tab");
+    app.press(":");
+    {
+        let state = controller.state();
+        let state = state.borrow();
+        let palette = state.palette.as_ref().expect("palette");
+        let labels: Vec<&str> = palette
+            .entries
+            .iter()
+            .map(|entry| entry.label.as_str())
+            .collect();
+        assert!(
+            labels
+                .iter()
+                .any(|label| label.starts_with("stage notes.txt")),
+            "{labels:?}"
+        );
+        assert!(
+            !labels.iter().any(|label| label.starts_with("open session")),
+            "{labels:?}"
+        );
+    }
+
+    app.type_text("stage notes");
+    app.press("enter");
+    assert!(git(&repo, &["diff", "--cached", "--name-only"]).contains("notes.txt"));
+    assert!(controller.state().borrow().palette.is_none());
+}
+
+#[test]
+fn palette_from_projects_offers_the_session_and_closes_with_escape() {
+    let root = TempRoot::new("palette-project");
+    repo(root.path(), "alpha");
+    let (app, controller) = app_for(root.path());
+
+    app.press("ctrl+k");
+    {
+        let state = controller.state();
+        let state = state.borrow();
+        let palette = state.palette.as_ref().expect("palette");
+        let labels: Vec<&str> = palette
+            .entries
+            .iter()
+            .map(|entry| entry.label.as_str())
+            .collect();
+        assert!(
+            labels.iter().any(|label| label.starts_with("open session")),
+            "{labels:?}"
+        );
+        assert!(
+            !labels.iter().any(|label| label.starts_with("stage ")),
+            "{labels:?}"
+        );
+    }
+    app.press("esc");
+    assert!(controller.state().borrow().palette.is_none());
+
+    app.type_text("be");
+    assert_eq!(controller.state().borrow().filter, "be");
+}
+
+#[test]
+fn cache_round_trips_and_preloads_the_list() {
+    let root = TempRoot::new("cache");
+    modified(root.path());
+    let projects = fp::state::scan(root.path());
+    fp::cache::save(root.path(), &projects);
+
+    let cached = fp::cache::load(root.path());
+    assert_eq!(cached.len(), 1);
+    assert_eq!(cached[0].label, "alpha");
+    assert_eq!(cached[0].change_count(), projects[0].change_count());
+
+    let app = TestApp::new(160, 42);
+    let _controller = Controller::new(&app, root.path().to_path_buf(), cached);
+    let screen = app.render().text();
+    assert!(screen.contains("alpha"), "{screen}");
+    assert!(screen.contains("notes.txt"), "{screen}");
+    assert!(!screen.contains("scanning"), "{screen}");
+
+    fp::cache::clear(root.path());
+}

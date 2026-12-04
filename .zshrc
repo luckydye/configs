@@ -127,13 +127,6 @@ elif [[ "$OSTYPE" == "darwin"* ]]; then
   bindkey "\033[H" beginning-of-line;
   bindkey "\033[F" end-of-line
 
-elif grep -qi microsoft /proc/version 2> /dev/null; then
-  # is wsl
-  steam="/mnt/c/Program\ Files\ \(x86\)/Steam"
-
-  # start csgo
-  alias csgo="$steam/steam.exe -applaunch 730"
-  alias csgo_config="cp ~/configs/apps/csgo/autoexec.cfg $steam/steamapps/common/Counter-Strike\ Global\ Offensive/csgo/cfg/autoexec.cfg"
 fi
 
 eval "$(mise activate zsh)" 2>/dev/null

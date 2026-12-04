@@ -1,0 +1,429 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// One raw entry of `git status --porcelain=v2`.
+#[derive(Clone, Debug)]
+pub struct Change {
+    pub path: String,
+    pub orig: Option<String>,
+    pub index: char,
+    pub worktree: char,
+}
+
+impl Change {
+    pub fn untracked(&self) -> bool {
+        self.index == '?'
+    }
+}
+
+/// A file as shown in the changes panel: one line per side of a file that has
+/// both staged and unstaged edits.
+#[derive(Clone, Debug)]
+pub struct FileRow {
+    pub path: String,
+    pub orig: Option<String>,
+    pub status: char,
+    pub staged: bool,
+}
+
+impl FileRow {
+    pub fn untracked(&self) -> bool {
+        self.status == '?'
+    }
+
+    pub fn display_path(&self) -> String {
+        match &self.orig {
+            Some(orig) => format!("{orig} → {}", self.path),
+            None => self.path.clone(),
+        }
+    }
+
+    pub fn badge(&self) -> String {
+        if self.untracked() {
+            "? untracked".to_string()
+        } else if self.staged {
+            format!("{} staged", self.status)
+        } else {
+            format!("{} modified", self.status)
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Snapshot {
+    pub branch: String,
+    pub upstream: Option<String>,
+    pub ahead: u32,
+    pub behind: u32,
+    pub changes: Vec<Change>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Branch {
+    pub name: String,
+    pub current: bool,
+    pub upstream: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Stash {
+    pub reference: String,
+    pub message: String,
+}
+
+fn run(repo: &Path, args: &[&str]) -> Result<String, String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(args)
+        .output()
+        .map_err(|error| format!("git {}: {error}", args.join(" ")))?;
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    if output.status.success() {
+        Ok(stdout)
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let message = stderr.trim();
+        if message.is_empty() {
+            Err(format!("git {} failed", args.join(" ")))
+        } else {
+            Err(message.to_string())
+        }
+    }
+}
+
+/// Repositories under `root`, up to the same depth the old `find` used.
+pub fn discover(root: &Path) -> Vec<PathBuf> {
+    fn walk(dir: &Path, depth: usize, found: &mut Vec<PathBuf>) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            if entry.file_name() == ".git" {
+                found.push(dir.to_path_buf());
+                return;
+            }
+            if depth < 2 && entry.path().is_dir() {
+                walk(&entry.path(), depth + 1, found);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(root, 0, &mut found);
+    found.sort();
+    found
+}
+
+pub fn status_raw(repo: &Path) -> Result<String, String> {
+    run(
+        repo,
+        &[
+            "status",
+            "--porcelain=v2",
+            "--branch",
+            "--untracked-files=all",
+            "-z",
+        ],
+    )
+}
+
+pub fn snapshot(repo: &Path) -> Result<Snapshot, String> {
+    parse_snapshot(&status_raw(repo)?)
+}
+
+pub fn parse_snapshot(output: &str) -> Result<Snapshot, String> {
+    let mut snapshot = Snapshot {
+        branch: "(detached)".to_string(),
+        ..Snapshot::default()
+    };
+    let records: Vec<&str> = output.split('\0').collect();
+    let mut index = 0;
+    while index < records.len() {
+        let record = records[index];
+        index += 1;
+        if record.is_empty() {
+            continue;
+        }
+        if let Some(head) = record.strip_prefix("# branch.head ") {
+            snapshot.branch = head.to_string();
+        } else if let Some(upstream) = record.strip_prefix("# branch.upstream ") {
+            snapshot.upstream = Some(upstream.to_string());
+        } else if let Some(counts) = record.strip_prefix("# branch.ab ") {
+            let mut parts = counts.split_whitespace();
+            snapshot.ahead = parse_count(parts.next(), '+');
+            snapshot.behind = parse_count(parts.next(), '-');
+        } else if record.starts_with("1 ") {
+            let fields: Vec<&str> = record.splitn(9, ' ').collect();
+            snapshot.changes.push(change(&fields, 8, None)?);
+        } else if record.starts_with("2 ") {
+            let fields: Vec<&str> = record.splitn(10, ' ').collect();
+            let orig = records.get(index).map(|path| path.to_string());
+            index += 1;
+            snapshot.changes.push(change(&fields, 9, orig)?);
+        } else if record.starts_with("u ") {
+            let fields: Vec<&str> = record.splitn(11, ' ').collect();
+            snapshot.changes.push(change(&fields, 10, None)?);
+        } else if let Some(path) = record.strip_prefix("? ") {
+            snapshot.changes.push(Change {
+                path: path.to_string(),
+                orig: None,
+                index: '?',
+                worktree: '?',
+            });
+        }
+    }
+    Ok(snapshot)
+}
+
+fn parse_count(field: Option<&str>, sign: char) -> u32 {
+    field
+        .and_then(|field| field.strip_prefix(sign))
+        .and_then(|count| count.parse().ok())
+        .unwrap_or(0)
+}
+
+fn change(fields: &[&str], path_index: usize, orig: Option<String>) -> Result<Change, String> {
+    let xy = fields.get(1).ok_or("malformed git status entry")?;
+    let bytes = xy.as_bytes();
+    if bytes.len() != 2 {
+        return Err(format!("malformed git status flags: {xy}"));
+    }
+    let path = fields.get(path_index).ok_or("malformed git status path")?;
+    Ok(Change {
+        path: path.to_string(),
+        orig,
+        index: bytes[0] as char,
+        worktree: bytes[1] as char,
+    })
+}
+
+pub fn file_rows(snapshot: &Snapshot) -> Vec<FileRow> {
+    let mut staged = Vec::new();
+    let mut unstaged = Vec::new();
+    for change in &snapshot.changes {
+        if change.untracked() {
+            unstaged.push(FileRow {
+                path: change.path.clone(),
+                orig: change.orig.clone(),
+                status: '?',
+                staged: false,
+            });
+            continue;
+        }
+        if change.index != '.' {
+            staged.push(FileRow {
+                path: change.path.clone(),
+                orig: change.orig.clone(),
+                status: change.index,
+                staged: true,
+            });
+        }
+        if change.worktree != '.' {
+            unstaged.push(FileRow {
+                path: change.path.clone(),
+                orig: change.orig.clone(),
+                status: change.worktree,
+                staged: false,
+            });
+        }
+    }
+    staged.extend(unstaged);
+    staged
+}
+
+pub fn diff(repo: &Path, file: &FileRow) -> Result<String, String> {
+    if file.untracked() {
+        return untracked_diff(repo, &file.path);
+    }
+    let mut args = vec!["--no-pager", "diff", "--no-color"];
+    if file.staged {
+        args.push("--cached");
+    }
+    args.push("--");
+    args.push(&file.path);
+    let output = run(repo, &args)?;
+    if output.trim().is_empty() {
+        Ok(format!(
+            "No {} diff for {}",
+            if file.staged { "staged" } else { "worktree" },
+            file.path
+        ))
+    } else {
+        Ok(output)
+    }
+}
+
+fn untracked_diff(repo: &Path, path: &str) -> Result<String, String> {
+    let bytes = fs::read(repo.join(path)).map_err(|error| format!("read {path}: {error}"))?;
+    if bytes.iter().take(8192).any(|byte| *byte == 0) {
+        return Ok(format!("Binary file {path}"));
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    let lines: Vec<&str> = text.lines().take(4000).collect();
+    let mut diff = format!(
+        "diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{} @@\n",
+        lines.len()
+    );
+    for line in lines {
+        diff.push('+');
+        diff.push_str(line);
+        diff.push('\n');
+    }
+    Ok(diff)
+}
+
+/// Toggles the given side of a file between staged and unstaged.
+pub fn toggle_stage(repo: &Path, file: &FileRow) -> Result<(), String> {
+    if file.staged {
+        run(repo, &["restore", "--staged", "--", &file.path]).map(|_| ())
+    } else {
+        run(repo, &["add", "--", &file.path]).map(|_| ())
+    }
+}
+
+pub fn discard(repo: &Path, file: &FileRow) -> Result<(), String> {
+    if file.untracked() {
+        let full = repo.join(&file.path);
+        if full.is_dir() {
+            fs::remove_dir_all(&full).map_err(|error| format!("remove {}: {error}", file.path))
+        } else {
+            fs::remove_file(&full).map_err(|error| format!("remove {}: {error}", file.path))
+        }
+    } else if file.staged {
+        let tracked = run(repo, &["cat-file", "-e", &format!("HEAD:{}", file.path)]).is_ok();
+        if tracked {
+            run(
+                repo,
+                &[
+                    "restore",
+                    "--source=HEAD",
+                    "--staged",
+                    "--worktree",
+                    "--",
+                    &file.path,
+                ],
+            )
+            .map(|_| ())
+        } else {
+            run(repo, &["rm", "--cached", "--force", "--", &file.path])?;
+            fs::remove_file(repo.join(&file.path))
+                .map_err(|error| format!("remove {}: {error}", file.path))
+        }
+    } else {
+        run(repo, &["restore", "--worktree", "--", &file.path]).map(|_| ())
+    }
+}
+
+pub fn commit(repo: &Path, message: &str, amend: bool) -> Result<String, String> {
+    let output = if amend {
+        if message.is_empty() {
+            run(repo, &["commit", "--amend", "--no-edit"])?
+        } else {
+            run(repo, &["commit", "--amend", "-m", message])?
+        }
+    } else {
+        run(repo, &["commit", "-m", message])?
+    };
+    Ok(first_line(&output))
+}
+
+fn first_line(output: &str) -> String {
+    output
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("")
+        .trim()
+        .to_string()
+}
+
+pub fn fetch(repo: &Path) -> Result<String, String> {
+    run(repo, &["fetch", "--all", "--prune"])?;
+    Ok("fetched".to_string())
+}
+
+pub fn pull(repo: &Path) -> Result<String, String> {
+    let output = run(repo, &["pull"])?;
+    Ok(if output.trim().is_empty() {
+        "up to date".to_string()
+    } else {
+        first_line(&output)
+    })
+}
+
+pub fn push(repo: &Path) -> Result<String, String> {
+    let output = run(repo, &["push"])?;
+    Ok(if output.trim().is_empty() {
+        "pushed".to_string()
+    } else {
+        first_line(&output)
+    })
+}
+
+pub fn branches(repo: &Path) -> Result<Vec<Branch>, String> {
+    let output = run(
+        repo,
+        &[
+            "branch",
+            "--format=%(refname:short)%09%(HEAD)%09%(upstream:short)",
+        ],
+    )?;
+    Ok(output
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| {
+            let mut fields = line.split('\t');
+            let name = fields.next().unwrap_or("").to_string();
+            let current = fields.next().unwrap_or("") == "*";
+            let upstream = fields
+                .next()
+                .filter(|upstream| !upstream.is_empty())
+                .map(str::to_string);
+            Branch {
+                name,
+                current,
+                upstream,
+            }
+        })
+        .collect())
+}
+
+pub fn checkout(repo: &Path, branch: &str) -> Result<String, String> {
+    run(repo, &["switch", "--", branch])?;
+    Ok(format!("switched to {branch}"))
+}
+
+pub fn stashes(repo: &Path) -> Result<Vec<Stash>, String> {
+    let output = run(repo, &["stash", "list", "--format=%gd%x09%gs"])?;
+    Ok(output
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| {
+            let (reference, message) = line.split_once('\t').unwrap_or((line, ""));
+            Stash {
+                reference: reference.to_string(),
+                message: message.to_string(),
+            }
+        })
+        .collect())
+}
+
+pub fn stash_push(repo: &Path) -> Result<String, String> {
+    run(repo, &["stash", "push", "--include-untracked"])?;
+    Ok("stashed all changes".to_string())
+}
+
+pub fn stash_pop(repo: &Path, reference: &str) -> Result<String, String> {
+    run(repo, &["stash", "pop", reference])?;
+    Ok(format!("popped {reference}"))
+}
+
+pub fn stash_apply(repo: &Path, reference: &str) -> Result<String, String> {
+    run(repo, &["stash", "apply", reference])?;
+    Ok(format!("applied {reference}"))
+}
+
+pub fn stash_drop(repo: &Path, reference: &str) -> Result<String, String> {
+    run(repo, &["stash", "drop", reference])?;
+    Ok(format!("dropped {reference}"))
+}

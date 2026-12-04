@@ -1,0 +1,36 @@
+use fp::controller::Controller;
+use opentui::prelude::*;
+use std::path::PathBuf;
+
+fn project_root() -> PathBuf {
+    match std::env::var_os("FP_ROOT") {
+        Some(root) => PathBuf::from(root),
+        None => {
+            let home = std::env::var_os("HOME").expect("HOME is not set");
+            PathBuf::from(home).join("source")
+        }
+    }
+}
+
+fn main() -> Result<()> {
+    let app = App::new(
+        AppOptions::default()
+            .with_theme(fp::ui::theme())
+            .with_title("fp"),
+    )?;
+    let root = project_root();
+    let cached = fp::cache::load(&root);
+    let controller = Controller::new(&app, root, cached);
+    controller.start();
+    app.run()?;
+
+    if let Some(path) = controller.state().borrow().pending_launch.clone() {
+        let script =
+            std::env::var("FP_SESSION").map_err(|_| Error::other("FP_SESSION is not set"))?;
+        let status = std::process::Command::new(script).arg(path).status()?;
+        if !status.success() {
+            return Err(Error::other(format!("fp-session failed: {status}")));
+        }
+    }
+    Ok(())
+}

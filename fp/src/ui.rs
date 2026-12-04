@@ -1,0 +1,524 @@
+use crate::state::{Confirm, Nav, Prompt, State};
+use opentui::prelude::*;
+
+/// Dims the panels behind the command palette.
+pub struct Scrim;
+
+impl Component for Scrim {
+    fn paint(&self, painter: &mut Painter<'_>) {
+        let (width, height) = painter.size();
+        painter.color_matrix(0, 0, width, height, &ColorMatrix::gain(0.35));
+    }
+}
+
+/// Minimal dark theme: terminal background, one blue accent, dim section labels.
+pub fn theme() -> Theme {
+    Theme {
+        background: Color::TRANSPARENT,
+        surface: Color::TRANSPARENT,
+        foreground: Color::hex(0xd0d0d0),
+        muted: Color::hex(0x6b6b6b),
+        accent: Color::hex(0x11aaff),
+        border: Color::hex(0x3a3a3a),
+        focus: Color::hex(0x11aaff),
+        selection_bg: Color::hex(0x264f78),
+        selection_fg: Color::hex(0xffffff),
+        highlight_bg: Color::hex(0x11aaff),
+        highlight_fg: Color::hex(0x000000),
+        input_bg: Color::TRANSPARENT,
+        input_focused_bg: Color::TRANSPARENT,
+        cursor: Color::hex(0x11aaff),
+        track: Color::hex(0x333333),
+        thumb: Color::hex(0x666666),
+        success: Color::hex(0x22c55e),
+        warning: Color::hex(0xeab308),
+        error: Color::hex(0xef4444),
+    }
+}
+
+/// Widget handles, kept so the controller can push state into them.
+pub struct Ui {
+    pub filter: Input,
+    pub filter_row: View,
+    pub projects: Table,
+    pub branches: Table,
+    pub stashes: Table,
+    pub files: Table,
+    pub diff: Diff,
+    pub projects_label: Text,
+    pub files_label: Text,
+    pub diff_label: Text,
+    pub header: Text,
+    pub message: Text,
+    pub hint: Text,
+    pub commit: Input,
+    pub commit_row: View,
+    pub scrim: Custom<Scrim>,
+    pub palette: View,
+    pub palette_label: Text,
+    pub palette_input: Input,
+    pub palette_list: Select,
+}
+
+pub fn build(app: &App) -> Ui {
+    let theme = app.theme();
+    let root = app.root();
+    root.column();
+
+    let title = Text::new(app, " fp ").fg(theme.accent).bold();
+    let header = Text::new(app, "").fg(theme.muted).grow(1.0).truncate(true);
+    let message = Text::new(app, "").fg(theme.muted).truncate(true);
+    let top = View::new(app)
+        .row()
+        .gap(1)
+        .padding_x(2)
+        .height(1)
+        .child(&title)
+        .child(&header)
+        .child(&message);
+    root.add(&Text::new(app, "").height(1));
+    root.add(&top);
+    root.add(&Text::new(app, "").height(1));
+
+    let filter = Input::new(app).placeholder("/ filter");
+    let projects_label = Text::new(app, "[1] Projects").fg(theme.muted).height(1);
+
+    let projects = Table::new(app)
+        .set_columns([
+            Column::new("project"),
+            Column::new("branch").width(ColumnWidth::Cells(14)),
+            Column::new("sync")
+                .width(ColumnWidth::Cells(7))
+                .align(Alignment::Right),
+            Column::new("changes")
+                .width(ColumnWidth::Cells(6))
+                .align(Alignment::Right),
+        ])
+        .show_header(false)
+        .grow(1.0);
+    let branches = Table::new(app)
+        .set_columns([
+            Column::new("branch"),
+            Column::new("").width(ColumnWidth::Cells(2)),
+            Column::new("upstream").width(ColumnWidth::Cells(24)),
+        ])
+        .show_header(false)
+        .grow(1.0);
+    let stashes = Table::new(app)
+        .set_columns([
+            Column::new("stash").width(ColumnWidth::Cells(10)),
+            Column::new("message"),
+        ])
+        .show_header(false)
+        .grow(1.0);
+
+    let filter_row = View::new(app)
+        .column()
+        .child(&filter)
+        .child(&Text::new(app, "").height(1));
+    let left = View::new(app)
+        .column()
+        .width(Length::Percent(32.0))
+        .max_width(Length::Cells(50.0))
+        .child(&projects_label)
+        .child(&filter_row)
+        .child(&projects)
+        .child(&branches)
+        .child(&stashes);
+    branches.visible(false);
+    stashes.visible(false);
+
+    let files_label = Text::new(app, "[2] Changes").fg(theme.muted).height(1);
+    let files = Table::new(app)
+        .set_columns([
+            Column::new("state").width(ColumnWidth::Cells(12)),
+            Column::new("file"),
+        ])
+        .show_header(false)
+        .height(1);
+    let gap = Text::new(app, "").height(1);
+    let diff_label = Text::new(app, "[3] Diff").fg(theme.muted).height(1);
+    let diff = Diff::new(app).line_numbers(false).grow(1.0);
+
+    let right = View::new(app)
+        .column()
+        .grow(1.0)
+        .child(&files_label)
+        .child(&files)
+        .child(&gap)
+        .child(&diff_label)
+        .child(&diff);
+
+    let main = View::new(app)
+        .row()
+        .grow(1.0)
+        .gap(4)
+        .padding_x(2)
+        .child(&left)
+        .child(&right);
+    root.add(&main);
+
+    let commit = Input::new(app).placeholder("commit message").grow(1.0);
+    let commit_row = View::new(app)
+        .row()
+        .padding_x(2)
+        .height(1)
+        .child(&commit)
+        .visible(false);
+    root.add(&commit_row);
+
+    root.add(&Text::new(app, "").height(1));
+    let hint = Text::new(app, "")
+        .fg(theme.muted)
+        .padding_x(2)
+        .height(1)
+        .truncate(true);
+    root.add(&hint);
+
+    let scrim = Custom::new(app, Scrim)
+        .absolute()
+        .position(Edge::All, 0)
+        .visible(false);
+    root.add(&scrim);
+
+    let palette_label = Text::new(app, "").fg(theme.muted).height(1);
+    let palette_input = Input::new(app).placeholder("type an action");
+    let palette_list = Select::new(app)
+        .show_description(false)
+        .show_scroll_indicator(true)
+        .grow(1.0);
+    let palette = View::new(app)
+        .column()
+        .absolute()
+        .position(Edge::Left, Length::Percent(18.0))
+        .position(Edge::Top, Length::Percent(12.0))
+        .width(Length::Percent(64.0))
+        .height(Length::Cells(10.0))
+        .padding(1)
+        .bg(Color::hex(0x141414))
+        .child(&palette_label)
+        .child(&palette_input)
+        .child(&palette_list)
+        .visible(false);
+    root.add(&palette);
+
+    Ui {
+        filter,
+        filter_row,
+        projects,
+        branches,
+        stashes,
+        files,
+        diff,
+        projects_label,
+        files_label,
+        diff_label,
+        header,
+        message,
+        hint,
+        commit,
+        commit_row,
+        scrim,
+        palette,
+        palette_label,
+        palette_input,
+        palette_list,
+    }
+}
+
+pub fn sync(app: &App, ui: &Ui, state: &State) {
+    let theme = app.theme();
+    let focused = app.focused();
+
+    ui.projects.visible(state.nav == Nav::Projects);
+    ui.branches.visible(state.nav == Nav::Branches);
+    ui.stashes.visible(state.nav == Nav::Stashes);
+    ui.filter_row.visible(state.nav == Nav::Projects);
+    ui.projects.focusable(false);
+
+    let nav_label = match state.nav {
+        Nav::Projects => "[1] Projects",
+        Nav::Branches => "[1] Branches",
+        Nav::Stashes => "[1] Stashes",
+    };
+    ui.projects_label.set_text(nav_label);
+    let nav_focused = match state.nav {
+        Nav::Projects => focused
+            .as_ref()
+            .is_some_and(|focused| focused.is(&ui.filter)),
+        Nav::Branches => focused
+            .as_ref()
+            .is_some_and(|focused| focused.is(&ui.branches)),
+        Nav::Stashes => focused
+            .as_ref()
+            .is_some_and(|focused| focused.is(&ui.stashes)),
+    };
+    ui.projects_label.fg(if nav_focused {
+        theme.accent
+    } else {
+        theme.muted
+    });
+
+    // Keep the project name readable: metadata columns only appear while the
+    // name still has room, and they disappear before it gets squeezed.
+    let (width, _) = app.size();
+    let left_width = (((width.saturating_sub(4)) as f32 * 0.32).floor() as u32).min(50);
+    let branch_width = if left_width >= 44 {
+        Some(14)
+    } else if left_width >= 36 {
+        Some(9)
+    } else {
+        None
+    };
+    let mut columns = vec![Column::new("project")];
+    if let Some(width) = branch_width {
+        columns.push(
+            Column::new("branch")
+                .width(ColumnWidth::Cells(width))
+                .align(Alignment::Right),
+        );
+    }
+    columns.push(
+        Column::new("changes")
+            .width(ColumnWidth::Cells(4))
+            .align(Alignment::Right),
+    );
+    ui.projects.set_columns(columns);
+
+    let project_rows: Vec<Vec<String>> = state
+        .visible
+        .iter()
+        .map(|&index| {
+            let project = &state.projects[index];
+            let changes = project.change_count();
+            let marker = if project.error.is_some() {
+                "!".to_string()
+            } else if changes == 0 {
+                String::new()
+            } else {
+                format!("●{changes}")
+            };
+            let mut row = vec![project.label.clone()];
+            if branch_width.is_some() {
+                let sync = project.sync();
+                let branch = if sync.is_empty() {
+                    project.branch().to_string()
+                } else {
+                    format!("{} {}", project.branch(), sync)
+                };
+                row.push(branch);
+            }
+            row.push(marker);
+            row
+        })
+        .collect();
+    let project_count = project_rows.len();
+    ui.projects.set_rows(project_rows);
+    ui.projects
+        .select((project_count > 0).then_some(state.project_sel));
+
+    let file_rows: Vec<[String; 2]> = state
+        .files
+        .iter()
+        .map(|file| [file.badge(), file.display_path()])
+        .collect();
+    let file_count = file_rows.len();
+    ui.files.set_rows(file_rows);
+    ui.files.select((file_count > 0).then_some(state.file_sel));
+    ui.files
+        .height(Length::Cells(file_count.clamp(1, 12) as f32));
+
+    let branch_rows: Vec<[String; 3]> = state
+        .branches
+        .iter()
+        .map(|branch| {
+            [
+                branch.name.clone(),
+                if branch.current {
+                    "●".to_string()
+                } else {
+                    String::new()
+                },
+                branch.upstream.clone().unwrap_or_default(),
+            ]
+        })
+        .collect();
+    let branch_count = branch_rows.len();
+    ui.branches.set_rows(branch_rows);
+    ui.branches
+        .select((branch_count > 0).then_some(state.branch_sel));
+
+    let stash_rows: Vec<[String; 2]> = state
+        .stashes
+        .iter()
+        .map(|stash| [stash.reference.clone(), stash.message.clone()])
+        .collect();
+    let stash_count = stash_rows.len();
+    ui.stashes.set_rows(stash_rows);
+    ui.stashes
+        .select((stash_count > 0).then_some(state.stash_sel));
+
+    if ui.diff.diff() != state.diff {
+        ui.diff.set_diff(&state.diff);
+        ui.diff
+            .filetype(opentui::syntax::filetype_for_path(&state.diff_label));
+    }
+
+    let files_focused = focused
+        .as_ref()
+        .is_some_and(|focused| focused.is(&ui.files));
+    let diff_focused = focused.as_ref().is_some_and(|focused| {
+        let (left, right) = ui.diff.code_views();
+        focused.is(&left) || focused.is(&right)
+    });
+
+    let changes_label = match state.selected_project() {
+        Some(project) if file_count == 0 => format!("[2] Changes · {} · clean", project.label),
+        Some(project) => format!("[2] Changes · {}", project.label),
+        None => "[2] Changes".to_string(),
+    };
+    ui.files_label.set_text(changes_label);
+    ui.files_label.fg(if files_focused {
+        theme.accent
+    } else {
+        theme.muted
+    });
+
+    let diff_title = if state.diff_label.is_empty() {
+        "[3] Diff".to_string()
+    } else {
+        format!("[3] Diff · {}", state.diff_label)
+    };
+    ui.diff_label.set_text(diff_title);
+    ui.diff_label.fg(if diff_focused {
+        theme.accent
+    } else {
+        theme.muted
+    });
+
+    let header: Vec<Span> = match state.selected_project() {
+        Some(project) => {
+            let mut spans: Vec<Span> = Vec::new();
+            let dirty = project.change_count() > 0 || project.error.is_some();
+            spans.push(if dirty {
+                "● ".fg(theme.warning)
+            } else {
+                "✓ ".fg(theme.success)
+            });
+            spans.push(project.label.clone().fg(theme.foreground));
+            spans.push(" → ".fg(theme.muted));
+            spans.push(project.branch().to_string().fg(theme.accent));
+            let sync = project.sync();
+            if !sync.is_empty() {
+                spans.push(format!(" {sync}").fg(theme.muted));
+            }
+            let changes = project.change_count();
+            if changes > 0 {
+                spans.push(
+                    format!("  {changes} change{}", if changes == 1 { "" } else { "s" })
+                        .fg(theme.muted),
+                );
+            }
+            spans
+        }
+        None if state.scanning => vec!["scanning…".fg(theme.muted)],
+        None => vec!["no projects".fg(theme.muted)],
+    };
+    ui.header.set_text(header);
+
+    match &state.message {
+        Some(message) => {
+            ui.message.set_text(&message.text);
+            ui.message.fg(if message.error {
+                theme.error
+            } else {
+                theme.success
+            });
+        }
+        None => {
+            let scanning = state.scanning && state.projects.is_empty();
+            ui.message.set_text(if scanning { "scanning…" } else { "" });
+            ui.message.fg(theme.muted);
+        }
+    }
+
+    let palette_width = width.saturating_sub(6).min(100);
+    let palette_left = width.saturating_sub(palette_width) / 2;
+    ui.palette
+        .width(Length::Cells(palette_width as f32))
+        .position(Edge::Left, Length::Cells(palette_left as f32));
+    ui.scrim.visible(state.palette.is_some());
+    ui.palette.visible(state.palette.is_some());
+    if let Some(palette) = &state.palette {
+        let context = match palette.context {
+            crate::state::PaletteContext::Projects => "project",
+            crate::state::PaletteContext::Branches => "branches",
+            crate::state::PaletteContext::Stashes => "stashes",
+            crate::state::PaletteContext::Files => "changes",
+            crate::state::PaletteContext::Diff => "diff",
+        };
+        ui.palette_label.set_text(format!("Actions · {context}"));
+        let rows: Vec<String> = palette
+            .visible
+            .iter()
+            .map(|index| palette.entries[*index].line())
+            .collect();
+        let count = rows.len();
+        ui.palette_list.options(rows);
+        if count > 0 {
+            ui.palette_list.select(palette.selected);
+        }
+        ui.palette_list
+            .height(Length::Cells(count.clamp(1, 10) as f32));
+        ui.palette
+            .height(Length::Cells((count.clamp(1, 10) + 4) as f32));
+    }
+
+    let filter_focused = focused
+        .as_ref()
+        .is_some_and(|focused| focused.is(&ui.filter));
+    let hint = if state.palette.is_some() {
+        " type to filter · ↑/↓ move · enter run · esc close".to_string()
+    } else if filter_focused {
+        " type to filter · ↑/↓ move · enter open · ctrl-k actions · esc clear · ctrl-c quit"
+            .to_string()
+    } else if let Some(confirm) = state.confirm {
+        match confirm {
+            Confirm::Discard(index) => {
+                let path = state
+                    .files
+                    .get(index)
+                    .map(|file| file.path.as_str())
+                    .unwrap_or("this file");
+                format!(" discard all changes in {path}?  y/n")
+            }
+            Confirm::DropStash(index) => {
+                let reference = state
+                    .stashes
+                    .get(index)
+                    .map(|stash| stash.reference.as_str())
+                    .unwrap_or("this stash");
+                format!(" drop {reference}?  y/n")
+            }
+        }
+    } else if let Some(prompt) = state.prompt {
+        match prompt {
+            Prompt::Commit { amend: true } => {
+                " enter: amend with this message (empty keeps it) · esc: cancel".to_string()
+            }
+            Prompt::Commit { amend: false } => " enter: commit · esc: cancel".to_string(),
+        }
+    } else {
+        match state.nav {
+            Nav::Projects => {
+                " j/k move · space stage · d discard · c commit · : actions · b branch · z stash · / filter · enter open · r reload · q quit"
+                    .to_string()
+            }
+            Nav::Branches => " j/k move · enter checkout · f/p/P fetch/pull/push · b/esc back".to_string(),
+            Nav::Stashes => " j/k move · enter pop · a apply · d drop · S stash all · z/esc back".to_string(),
+        }
+    };
+    ui.hint.set_text(hint);
+
+    ui.commit_row.visible(state.prompt.is_some());
+}
