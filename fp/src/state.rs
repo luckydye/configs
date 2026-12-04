@@ -18,11 +18,10 @@ pub enum HistoryTarget {
 }
 
 #[derive(Clone)]
-pub enum ChangeNode {
+pub enum PathNode {
     Dir {
         label: String,
         depth: usize,
-        staged: bool,
         rows: Vec<usize>,
     },
     File {
@@ -77,44 +76,55 @@ fn compact(label: String, node: &PathTree) -> (String, &PathTree) {
     (label, node)
 }
 
-fn flatten_tree(tree: &PathTree, depth: usize, files: &[FileRow], nodes: &mut Vec<ChangeNode>) {
+fn flatten_tree(
+    tree: &PathTree,
+    depth: usize,
+    name: &dyn Fn(usize) -> String,
+    nodes: &mut Vec<PathNode>,
+) {
     if tree.files.is_empty() && tree.dirs.len() == 1 {
-        let (name, child) = tree.dirs.iter().next().expect("one child");
-        let (label, node) = compact(name.clone(), child);
+        let (child_name, child) = tree.dirs.iter().next().expect("one child");
+        let (label, node) = compact(child_name.clone(), child);
         let mut rows = Vec::new();
         collect_rows(node, &mut rows);
         rows.sort_unstable();
-        let staged = rows.iter().all(|row| files[*row].staged);
-        nodes.push(ChangeNode::Dir {
-            label,
-            depth,
-            staged,
-            rows,
-        });
-        flatten_tree(node, depth + 1, files, nodes);
+        nodes.push(PathNode::Dir { label, depth, rows });
+        flatten_tree(node, depth + 1, name, nodes);
         return;
     }
     for row in tree.files.clone() {
-        nodes.push(ChangeNode::File {
+        nodes.push(PathNode::File {
             row,
-            name: basename(&files[row].path).to_string(),
+            name: name(row),
             depth,
         });
     }
-    for (name, child) in &tree.dirs {
-        let (label, node) = compact(name.clone(), child);
+    for (label, child) in &tree.dirs {
+        let (label, node) = compact(label.clone(), child);
         let mut rows = Vec::new();
         collect_rows(node, &mut rows);
         rows.sort_unstable();
-        let staged = rows.iter().all(|row| files[*row].staged);
-        nodes.push(ChangeNode::Dir {
-            label,
-            depth,
-            staged,
-            rows,
-        });
-        flatten_tree(node, depth + 1, files, nodes);
+        nodes.push(PathNode::Dir { label, depth, rows });
+        flatten_tree(node, depth + 1, name, nodes);
     }
+}
+
+fn build_path_nodes<'a>(
+    items: impl IntoIterator<Item = (usize, &'a str)>,
+    name: impl Fn(usize) -> String,
+) -> Vec<PathNode> {
+    let mut tree = PathTree::default();
+    let mut any = false;
+    for (row, path) in items {
+        any = true;
+        tree.insert(path, row);
+    }
+    if !any {
+        return Vec::new();
+    }
+    let mut nodes = Vec::new();
+    flatten_tree(&tree, 1, &name, &mut nodes);
+    nodes
 }
 
 pub struct Review {
@@ -137,13 +147,34 @@ impl Review {
             .filter(|(_, file)| needle.is_empty() || file.path.to_lowercase().contains(&needle))
             .map(|(index, _)| index)
             .collect();
-        self.selected = self.selected.min(self.visible.len().saturating_sub(1));
+        self.selected = self.selected.min(self.nodes().len().saturating_sub(1));
+    }
+
+    pub fn nodes(&self) -> Vec<PathNode> {
+        build_path_nodes(
+            self.visible
+                .iter()
+                .map(|index| (*index, self.files[*index].path.as_str())),
+            |row| basename(&self.files[row].path).to_string(),
+        )
     }
 
     pub fn selected_file(&self) -> Option<&ReviewFile> {
-        self.visible
-            .get(self.selected)
-            .map(|index| &self.files[*index])
+        let row = match self.nodes().get(self.selected)? {
+            PathNode::File { row, .. } => *row,
+            PathNode::Dir { rows, .. } => *rows.first()?,
+        };
+        self.files.get(row)
+    }
+
+    pub fn select_file(&mut self, path: &str) {
+        self.selected = self
+            .nodes()
+            .iter()
+            .position(
+                |node| matches!(node, PathNode::File { row, .. } if self.files[*row].path == path),
+            )
+            .unwrap_or(0);
     }
 }
 
@@ -571,17 +602,14 @@ impl State {
         self.clamp_change_sel();
     }
 
-    pub fn change_nodes(&self) -> Vec<ChangeNode> {
-        if self.files.is_empty() {
-            return Vec::new();
-        }
-        let mut tree = PathTree::default();
-        for (row, file) in self.files.iter().enumerate() {
-            tree.insert(&file.path, row);
-        }
-        let mut nodes = Vec::new();
-        flatten_tree(&tree, 1, &self.files, &mut nodes);
-        nodes
+    pub fn change_nodes(&self) -> Vec<PathNode> {
+        build_path_nodes(
+            self.files
+                .iter()
+                .enumerate()
+                .map(|(row, file)| (row, file.path.as_str())),
+            |row| basename(&self.files[row].path).to_string(),
+        )
     }
 
     pub fn clamp_change_sel(&mut self) {
@@ -599,7 +627,7 @@ impl State {
         self.file_sel = nodes
             .iter()
             .position(|node| {
-                matches!(node, ChangeNode::File { row, .. }
+                matches!(node, PathNode::File { row, .. }
                     if self.files[*row].path == path
                         && staged.is_none_or(|staged| self.files[*row].staged == staged))
             })
@@ -610,8 +638,8 @@ impl State {
     pub fn change_diff_row(&self) -> Option<usize> {
         let nodes = self.change_nodes();
         match nodes.get(self.file_sel) {
-            Some(ChangeNode::File { row, .. }) => Some(*row),
-            Some(ChangeNode::Dir { rows, .. }) => rows.first().copied(),
+            Some(PathNode::File { row, .. }) => Some(*row),
+            Some(PathNode::Dir { rows, .. }) => rows.first().copied(),
             _ => None,
         }
     }

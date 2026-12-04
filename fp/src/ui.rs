@@ -62,6 +62,7 @@ fn diff_colors(app: &App) -> DiffColors {
 
 /// Widget handles, kept so the controller can push state into them.
 pub struct Ui {
+    pub left: View,
     pub filter: Input,
     pub filter_row: View,
     pub projects: Table,
@@ -278,6 +279,7 @@ pub fn build(app: &App) -> Ui {
     root.add(&confirm_overlay);
 
     Ui {
+        left,
         filter,
         filter_row,
         projects,
@@ -331,6 +333,10 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
     let focused = app.focused();
 
     let reviewing = state.nav == Nav::Review;
+    let (left_percent, left_max) = if reviewing { (26.0, 42) } else { (32.0, 50) };
+    ui.left
+        .width(Length::Percent(left_percent))
+        .max_width(Length::Cells(left_max as f32));
     ui.projects.visible(state.nav == Nav::Projects);
     ui.branches.visible(state.nav == Nav::Branches);
     ui.review.visible(reviewing);
@@ -545,20 +551,15 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
     let file_rows: Vec<[String; 2]> = change_nodes
         .iter()
         .map(|node| match node {
-            crate::state::ChangeNode::Dir {
-                label,
-                depth,
-                staged,
-                ..
-            } => [
-                if *staged {
+            crate::state::PathNode::Dir { label, depth, rows } => [
+                if rows.iter().all(|row| state.files[*row].staged) {
                     "●".to_string()
                 } else {
                     String::new()
                 },
                 format!("{}{}/", "  ".repeat(*depth), label),
             ],
-            crate::state::ChangeNode::File { row, name, depth } => {
+            crate::state::PathNode::File { row, name, depth } => {
                 let file = &state.files[*row];
                 [
                     format!("{}{}", if file.staged { "●" } else { " " }, file.status),
@@ -600,11 +601,16 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
         .as_ref()
         .map(|review| {
             review
-                .visible
+                .nodes()
                 .iter()
-                .map(|index| {
-                    let file = &review.files[*index];
-                    [file.status.to_string(), file.path.clone()]
+                .map(|node| match node {
+                    crate::state::PathNode::Dir { label, depth, .. } => {
+                        [String::new(), format!("{}{}/", "  ".repeat(*depth), label)]
+                    }
+                    crate::state::PathNode::File { row, name, depth } => [
+                        review.files[*row].status.to_string(),
+                        format!("{}{}", "  ".repeat(*depth), name),
+                    ],
                 })
                 .collect()
         })
@@ -632,8 +638,8 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
     };
     if ui.diff.diff() != diff_text {
         ui.diff.set_diff(diff_text);
-        ui.diff
-            .filetype(opentui::syntax::filetype_for_path(diff_label));
+        let path = diff_label.split(" · ").next().unwrap_or(diff_label);
+        ui.diff.filetype(opentui::syntax::filetype_for_path(path));
     }
 
     let files_focused = focused

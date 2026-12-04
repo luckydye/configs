@@ -487,7 +487,7 @@ fn history_selects_stashes_and_commits() {
     app.press("down");
     assert!(controller.state().borrow().selected_stash().is_some());
     let screen = app.render().text();
-    assert!(screen.contains("Diff · stash@{0} ·"), "{screen}");
+    assert!(screen.contains("Diff · notes.txt · stash@{0}"), "{screen}");
     assert!(screen.contains("two"), "{screen}");
     app.press("down");
     assert!(controller.state().borrow().selected_stash().is_none());
@@ -544,15 +544,12 @@ fn clicking_history_rows_selects_them() {
     assert!(controller.state().borrow().selected_stash().is_some());
     app.mouse(MouseEventKind::Up(MouseButton::Left), 40, stash_y);
     let screen = app.render().text();
-    assert!(screen.contains("Diff · stash@{0} ·"), "{screen}");
+    assert!(screen.contains("Diff · notes.txt · stash@{0}"), "{screen}");
 
     app.click(40, commit_y);
     assert!(controller.state().borrow().selected_stash().is_none());
     let screen = app.render().text();
-    assert!(
-        screen.contains("Diff · ") && screen.contains(" · init"),
-        "{screen}"
-    );
+    assert!(screen.contains("Diff · notes.txt · 564aca6"), "{screen}");
 
     app.click(40, stash_y);
     assert!(controller.state().borrow().selected_stash().is_some());
@@ -694,7 +691,7 @@ fn history_shows_commit_diff_when_not_on_the_working_tree() {
     app.press("down");
     let screen = app.render().text();
     assert!(
-        screen.contains(&format!("Diff · {head} · init")),
+        screen.contains(&format!("Diff · notes.txt · {head}")),
         "{screen}"
     );
     assert!(!screen.contains("two"), "{screen}");
@@ -704,4 +701,49 @@ fn history_shows_commit_diff_when_not_on_the_working_tree() {
     let screen = app.render().text();
     assert!(screen.contains("Diff · notes.txt"), "{screen}");
     assert!(screen.contains("two"), "{screen}");
+}
+
+#[test]
+fn review_files_use_a_compacted_tree() {
+    let root = TempRoot::new("review-tree");
+    let repo = repo(root.path(), "alpha");
+    let base = git(&repo, &["rev-parse", "--abbrev-ref", "HEAD"])
+        .trim()
+        .to_string();
+    git(&repo, &["checkout", "-qb", "feature"]);
+    fs::create_dir_all(repo.join("src/deep/inner")).expect("review dirs");
+    fs::write(repo.join("src/deep/inner/b.php"), "new\n").expect("write b");
+    fs::write(repo.join("new.txt"), "new\n").expect("write new");
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "feature work"]);
+    git(&repo, &["checkout", "-q", &base]);
+
+    let (app, controller) = app_for(root.path());
+    app.press("ctrl+o");
+    let (current, feature) = {
+        let state = controller.state();
+        let state = state.borrow();
+        (
+            state
+                .branches
+                .iter()
+                .position(|branch| branch.current)
+                .expect("current"),
+            state
+                .branches
+                .iter()
+                .position(|branch| branch.name == "feature")
+                .expect("feature"),
+        )
+    };
+    let key = if feature < current { "k" } else { "j" };
+    for _ in 0..current.abs_diff(feature) {
+        app.press(key);
+    }
+    app.press("v");
+
+    let screen = app.render().text();
+    assert!(screen.contains("src/deep/inner/"), "{screen}");
+    assert!(screen.contains("b.php"), "{screen}");
+    assert!(!screen.contains("src/deep/inner/b.php"), "{screen}");
 }

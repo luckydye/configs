@@ -36,6 +36,24 @@ pub struct Fetched {
     pub commits: Option<Vec<git::Commit>>,
 }
 
+fn diff_label(state: &State, target: &HistoryTarget, diff: &str) -> String {
+    let file = git::diff_path(diff);
+    match target {
+        HistoryTarget::WorkingTree => state.history_label(),
+        HistoryTarget::Commit(hash) => match file {
+            Some(file) => {
+                let short = hash.get(..7).unwrap_or(hash);
+                format!("{file} · {short}")
+            }
+            None => state.history_label(),
+        },
+        HistoryTarget::Stash(reference) => match file {
+            Some(file) => format!("{file} · {reference}"),
+            None => state.history_label(),
+        },
+    }
+}
+
 pub struct Controller {
     app: App,
     ui: Ui,
@@ -371,7 +389,7 @@ impl Controller {
             }
             PaletteContext::Files => {
                 match state.change_nodes().get(state.file_sel) {
-                    Some(crate::state::ChangeNode::File { row, .. }) => {
+                    Some(crate::state::PathNode::File { row, .. }) => {
                         let file = &state.files[*row];
                         let path = file.display_path();
                         entries.push(if file.staged {
@@ -385,8 +403,9 @@ impl Controller {
                             "d",
                         ));
                     }
-                    Some(crate::state::ChangeNode::Dir { label, staged, .. }) => {
-                        entries.push(if *staged {
+                    Some(crate::state::PathNode::Dir { label, rows, .. }) => {
+                        let staged = rows.iter().all(|row| state.files[*row].staged);
+                        entries.push(if staged {
                             PaletteEntry::new(A::Stage, format!("unstage {label}/"), "space")
                         } else {
                             PaletteEntry::new(A::Stage, format!("stage {label}/"), "space")
@@ -704,7 +723,6 @@ impl Controller {
             state.diff_label.clear();
             return;
         };
-        let label = self.state.borrow().history_label();
         let diff = match &target {
             HistoryTarget::WorkingTree => {
                 let file = self.state.borrow().selected_file().cloned();
@@ -718,6 +736,10 @@ impl Controller {
             }
             HistoryTarget::Stash(reference) => git::stash_diff(&repo, reference),
             HistoryTarget::Commit(hash) => git::commit_diff(&repo, hash),
+        };
+        let label = match &diff {
+            Ok(diff) => diff_label(&self.state.borrow(), &target, diff),
+            Err(_) => self.state.borrow().history_label(),
         };
         let mut state = self.state.borrow_mut();
         match diff {
@@ -901,7 +923,7 @@ impl Controller {
                 state.clamp_history_sel();
                 let current = state.history_target();
                 if loaded.history.as_ref() == current.as_ref() {
-                    match current {
+                    match &current {
                         Some(HistoryTarget::WorkingTree) => {
                             let file_applies =
                                 loaded.file.as_ref().is_some_and(|(path, staged)| {
@@ -928,13 +950,18 @@ impl Controller {
                         }
                         Some(HistoryTarget::Stash(_)) | Some(HistoryTarget::Commit(_)) => {
                             if let Some(diff) = &loaded.history_diff {
-                                let label = state.history_label();
                                 match diff {
                                     Ok(diff) => {
+                                        let label = diff_label(
+                                            &state,
+                                            current.as_ref().expect("history"),
+                                            diff,
+                                        );
                                         state.diff = diff.clone();
                                         state.diff_label = label;
                                     }
                                     Err(error) => {
+                                        let label = state.history_label();
                                         state.diff = error.clone();
                                         state.diff_label = label;
                                         state.message(error.clone(), true);
@@ -1135,15 +1162,15 @@ impl Controller {
         let target = {
             let state = self.state.borrow();
             match state.change_nodes().get(state.file_sel) {
-                Some(crate::state::ChangeNode::File { row, .. }) => {
+                Some(crate::state::PathNode::File { row, .. }) => {
                     Target::File(state.files[*row].clone())
                 }
-                Some(crate::state::ChangeNode::Dir { rows, staged, .. }) => Target::Dir {
+                Some(crate::state::PathNode::Dir { rows, .. }) => Target::Dir {
                     paths: rows
                         .iter()
                         .map(|row| state.files[*row].path.clone())
                         .collect(),
-                    staged: *staged,
+                    staged: rows.iter().all(|row| state.files[*row].staged),
                 },
                 _ => Target::None,
             }
@@ -1165,7 +1192,7 @@ impl Controller {
         let row = {
             let state = self.state.borrow();
             match state.change_nodes().get(state.file_sel) {
-                Some(crate::state::ChangeNode::File { row, .. }) => Some(*row),
+                Some(crate::state::PathNode::File { row, .. }) => Some(*row),
                 _ => None,
             }
         };
@@ -1295,11 +1322,7 @@ impl Controller {
                     review.files = files;
                     review.apply_filter(&filter);
                     if let Some(path) = selected {
-                        review.selected = review
-                            .visible
-                            .iter()
-                            .position(|index| review.files[*index].path == path)
-                            .unwrap_or(0);
+                        review.select_file(&path);
                     }
                 }
             }
@@ -1330,7 +1353,7 @@ impl Controller {
             let Some(review) = state.review.as_mut() else {
                 return;
             };
-            if index >= review.visible.len() {
+            if index >= review.nodes().len() {
                 return;
             }
             review.selected = index;

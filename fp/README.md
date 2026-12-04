@@ -86,13 +86,13 @@ With the changes or diff panel focused:
 | `r` | rescan all projects |
 | `q` | quit |
 
-The working tree is the first entry in the History panel, followed by stashes and commits. Select an entry to preview its diff on the right, or go back to `Working tree` to see the selected file's diff. Stashes are selectable: focus the list with `tab`, move with `j`/`k`, and use `ctrl-k` for the selected stash's actions. The palette only shows stash actions for that selection, not every stash.
+The working tree is the first entry in the History panel, followed by stashes and commits. Select an entry to preview its diff on the right, or go back to `Working tree` to see the selected file's diff. Commit and stash diffs show the file path first in the diff title, followed by the commit hash or stash reference. Stashes are selectable: focus the list with `tab`, move with `j`/`k`, and use `ctrl-k` for the selected stash's actions. The palette only shows stash actions for that selection, not every stash.
 
 The palette lists only actions for the focused panel and the current selection, for example `stage notes.txt`, `stage src/`, `checkout feature`, or `pop stash@{0}`. Type to filter it, ↑/↓ to move, enter to run, esc to close.
 
 ## Reviewing a PR
 
-From the filter, press `ctrl-o` to open the branches panel, select a feature branch, and press `v`. fp compares it against the default branch (`origin/HEAD`, otherwise `main`, `develop`, or `master`) and switches to a read-only review view: changed files on the left, the full diff on the right.
+From the filter, press `ctrl-o` to open the branches panel, select a feature branch, and press `v`. fp compares it against the default branch (`origin/HEAD`, otherwise `main`, `develop`, or `master`) and switches to a read-only review view: changed files as a compacted tree on the left, the full diff on the right. Selecting a directory previews its first changed file.
 
 Type to filter files, ↑/↓ to move, `tab` to focus the diff, and `esc` to go back to the branches panel. `ctrl-k` offers reload review and exit review.
 

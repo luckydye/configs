@@ -409,6 +409,16 @@ pub fn diff(repo: &Path, file: &FileRow) -> Result<String, String> {
     }
 }
 
+/// The new path of the first file in a unified diff.
+pub fn diff_path(diff: &str) -> Option<String> {
+    diff.lines().find_map(|line| {
+        let rest = line.strip_prefix("diff --git ")?;
+        rest.rsplit_once(" b/")
+            .map(|(_, path)| path.to_string())
+            .or_else(|| rest.strip_prefix("b/").map(str::to_string))
+    })
+}
+
 pub fn commit_diff(repo: &Path, hash: &str) -> Result<String, String> {
     let output = run(
         repo,
