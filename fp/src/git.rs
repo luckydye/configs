@@ -220,10 +220,7 @@ fn branch_names(repo: &Path, hashes: &[&str]) -> HashMap<String, String> {
             continue;
         };
         let name = name.trim_end_matches(')');
-        let branch = name
-            .split(|character| character == '~' || character == '^')
-            .next()
-            .unwrap_or(name);
+        let branch = name.split(['~', '^']).next().unwrap_or(name);
         let branch = branch.strip_prefix("refs/heads/").unwrap_or(branch);
         if branch != "undefined" {
             names.insert(hash.to_string(), branch.to_string());
