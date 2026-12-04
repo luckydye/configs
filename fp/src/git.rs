@@ -166,17 +166,22 @@ pub fn last_commit(repo: &Path) -> i64 {
 }
 
 pub fn commits(repo: &Path) -> Result<Vec<Commit>, String> {
-    commits_for(repo, "HEAD")
+    collect_commits(repo, "HEAD", 20)
 }
 
 pub fn commits_for(repo: &Path, revision: &str) -> Result<Vec<Commit>, String> {
+    collect_commits(repo, revision, 50)
+}
+
+fn collect_commits(repo: &Path, revision: &str, limit: usize) -> Result<Vec<Commit>, String> {
+    let limit = limit.to_string();
     let output = run(
         repo,
         &[
             "--no-pager",
             "log",
             "-n",
-            "20",
+            &limit,
             "--pretty=format:%H%x09%an%x09%s",
             revision,
         ],

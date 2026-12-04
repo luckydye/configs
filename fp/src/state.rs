@@ -233,7 +233,8 @@ pub enum PaletteContext {
 }
 
 /// Rows shown in the combined stashes and commits panel.
-pub const HISTORY_ROWS: usize = 24;
+pub const HISTORY_ROWS: usize = 50;
+pub const PROJECT_HISTORY_ROWS: usize = 24;
 
 pub struct PaletteEntry {
     pub action: PaletteAction,
@@ -468,7 +469,7 @@ impl State {
 
     /// The working tree entry is always first, followed by stashes and commits.
     pub fn history_len(&self) -> usize {
-        (1 + self.stashes.len() + self.commits.len()).min(HISTORY_ROWS)
+        (1 + self.stashes.len() + self.commits.len()).min(PROJECT_HISTORY_ROWS)
     }
 
     pub fn clamp_history_sel(&mut self) {

@@ -791,3 +791,45 @@ fn branches_show_the_selected_branch_commits() {
     assert!(screen.contains("Commits"), "{screen}");
     assert!(screen.contains("feature work"), "{screen}");
 }
+
+#[test]
+fn branch_commits_show_more_than_ten() {
+    let root = TempRoot::new("branch-many");
+    let repo = repo(root.path(), "alpha");
+    git(&repo, &["checkout", "-qb", "feature"]);
+    for index in 0..12 {
+        fs::write(repo.join("work.txt"), format!("{index}\n")).expect("write work");
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-qm", &format!("branch commit {index}")]);
+    }
+    git(&repo, &["checkout", "-q", "main"]);
+
+    let (app, controller) = app_for(root.path());
+    app.press("ctrl+o");
+    let (current, feature) = {
+        let state = controller.state();
+        let state = state.borrow();
+        (
+            state
+                .branches
+                .iter()
+                .position(|branch| branch.current)
+                .expect("current"),
+            state
+                .branches
+                .iter()
+                .position(|branch| branch.name == "feature")
+                .expect("feature"),
+        )
+    };
+    let key = if feature < current { "k" } else { "j" };
+    for _ in 0..current.abs_diff(feature) {
+        app.press(key);
+    }
+    let screen = app.render().text();
+    let shown = screen
+        .lines()
+        .filter(|line| line.contains("branch commit"))
+        .count();
+    assert_eq!(shown, 12, "{screen}");
+}

@@ -370,7 +370,7 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
 
     // Keep the project name readable: metadata columns only appear while the
     // name still has room, and they disappear before it gets squeezed.
-    let (width, _) = app.size();
+    let (width, height) = app.size();
     let left_width = (((width.saturating_sub(4)) as f32 * 0.32).floor() as u32).min(50);
     let branch_width = if left_width >= 44 {
         Some(14)
@@ -445,10 +445,17 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
 
     let stash_count = state.stashes.len();
     let branch_mode = state.nav == Nav::Branches;
+    let branch_rows_height = state.branches.len().clamp(1, 12) as u16;
+    let branch_visible = height.saturating_sub(branch_rows_height + 8) as usize;
     let total = if branch_mode {
         state.branch_commits.len()
     } else {
         state.history_len()
+    };
+    let visible = if branch_mode {
+        total.min(branch_visible.max(1))
+    } else {
+        total
     };
     let show_commits = if branch_mode {
         state.selected_project().is_some() && !state.branches.is_empty()
@@ -478,6 +485,10 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
         .unwrap_or_default();
     for (index, line) in ui.commit_lines.iter().enumerate() {
         if branch_mode {
+            if index >= visible {
+                line.visible(false);
+                continue;
+            }
             match state.branch_commits.get(index) {
                 Some(commit) => {
                     let hash = format!("{:<8} ", commit.hash);
@@ -499,7 +510,7 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
             line.set_text("loading…".fg(theme.muted)).visible(true);
             continue;
         }
-        if index >= total {
+        if index >= visible {
             line.visible(false);
             continue;
         }
@@ -575,7 +586,7 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
         }
     }
     let rows = if branch_mode {
-        total.max(1)
+        visible.max(1)
     } else {
         total + usize::from(loading)
     };
