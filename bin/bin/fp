@@ -1,8 +1,36 @@
 #!/bin/bash
 
-project=$(find ~/source -maxdepth 3 -name .git -type d |\
-          sed 's/\/.git//g' |\
-          fzf --reverse --preview-window="right:60%" --preview="bat {}/README.md")
+# fzf only renders the output of its preview command, so lazygit cannot live
+# inside the preview pane. Instead the preview shows the git state, Enter
+# opens lazygit full screen for the highlighted repo, and quitting it drops
+# back into the still running picker with the query and cursor intact.
+preview() {
+	local repo=$1
+	git -C "$repo" -c color.status=always status --short --branch
+	echo
+	if git -C "$repo" rev-parse --verify -q HEAD >/dev/null; then
+		git -C "$repo" --no-pager diff --stat --color=always HEAD
+	else
+		git -C "$repo" --no-pager diff --stat --color=always
+	fi
+	echo
+	git -C "$repo" --no-pager log --oneline --graph --decorate --color=always -n 10
+}
+
+if [ "$1" = "--peek" ]; then
+	preview "$2"
+	exit
+fi
+
+project=$(find ~/source -maxdepth 3 -name .git -type d |
+	sed 's/\/.git//g' |
+	fzf --reverse \
+		--preview-window="right:60%" \
+		--preview="bash '$0' --peek {}" \
+		--header="enter: lazygit   ctrl-s: start session   ctrl-/: toggle preview" \
+		--bind='enter:execute(lazygit -p {})' \
+		--bind='ctrl-s:accept' \
+		--bind='ctrl-/:toggle-preview')
 
 if [ -z "$project" ]; then
 	echo "You need to select a project."
@@ -60,15 +88,11 @@ if [ -z "$remote" ]; then
 		exit 0
 	fi
 
-	# Rex.app names its hosts itself. Prefer the stored host for this
-	# endpoint, so a different name in the app is still reconnected.
-	label=$(rex hosts list --json |
-		jq -r --arg ep "$host" '[.hosts[] | select(.host.source == null and (.host.endpoints | index($ep)))][0].host.label // empty')
-	label=${label:-vm-$name}
+	# Rex.app can add and connect a host from its address, so a new VM
+	# needs no manual entry. The first connect over ssh takes a moment.
+	rex -C "$app" do client.host.connect host="$host" >/dev/null 2>&1
 
-	rex -C "$app" do client.host.connect host="$label"
-
-	for _ in {1..12}; do
+	for _ in {1..100}; do
 		remote=$(rex -S "$host" client ls --json |
 			jq -r '[.clients[] | select(.info.kind == "app" and .connection_state == "connected")][0].client_id // empty')
 		[ -n "$remote" ] && break
