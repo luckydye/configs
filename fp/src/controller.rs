@@ -20,6 +20,7 @@ pub struct Loaded {
     pub snapshot: Option<git::Snapshot>,
     pub last_commit: Option<i64>,
     pub commits: Option<Vec<git::Commit>>,
+    pub stashes: Option<Vec<git::Stash>>,
     pub file: Option<(String, bool)>,
     pub diff: Option<Result<String, String>>,
 }
@@ -30,6 +31,7 @@ pub struct Fetched {
     pub result: Result<String, String>,
     pub snapshot: Option<git::Snapshot>,
     pub last_commit: i64,
+    pub commits: Option<Vec<git::Commit>>,
 }
 
 pub struct Controller {
@@ -101,16 +103,15 @@ impl Controller {
             .on_select(move |_cx, _index| c.checkout_selected());
 
         let c = controller.clone();
-        controller.ui.stashes.on_change(move |_cx, index| {
-            c.state.borrow_mut().stash_sel = index;
-            c.sync();
-        });
-
-        let c = controller.clone();
         controller
             .ui
-            .stashes
-            .on_select(move |_cx, _index| c.stash_pop_selected());
+            .commits_view
+            .on_key(move |cx, key| c.navigate_history(cx, key));
+
+        for (index, line) in controller.ui.commit_lines.iter().enumerate() {
+            let c = controller.clone();
+            line.on_click(move |_cx, _event| c.select_history(index));
+        }
 
         let c = controller.clone();
         controller
@@ -213,6 +214,9 @@ impl Controller {
         let Some(focused) = self.app.focused() else {
             return PaletteContext::Projects;
         };
+        if focused.is(&self.ui.commits_view) {
+            return PaletteContext::History;
+        }
         if focused.is(&self.ui.files) {
             return PaletteContext::Files;
         }
@@ -223,9 +227,6 @@ impl Controller {
         if focused.is(&self.ui.branches) {
             return PaletteContext::Branches;
         }
-        if focused.is(&self.ui.stashes) {
-            return PaletteContext::Stashes;
-        }
         PaletteContext::Projects
     }
 
@@ -233,9 +234,9 @@ impl Controller {
         match context {
             PaletteContext::Projects => self.ui.filter.focus(),
             PaletteContext::Branches => self.ui.branches.focus(),
-            PaletteContext::Stashes => self.ui.stashes.focus(),
             PaletteContext::Files => self.ui.files.focus(),
             PaletteContext::Diff => self.ui.diff.code_views().0.focus(),
+            PaletteContext::History => self.ui.commits_view.focus(),
         }
     }
 
@@ -307,15 +308,14 @@ impl Controller {
             PaletteAction::Commit => self.open_commit(false),
             PaletteAction::Amend => self.open_commit(true),
             PaletteAction::ShowBranches => self.open_branches(),
-            PaletteAction::ShowStashes => self.open_stashes(),
             PaletteAction::Checkout => self.checkout_selected(),
-            PaletteAction::PopStash => self.stash_pop_selected(),
-            PaletteAction::ApplyStash => self.stash_apply_selected(),
-            PaletteAction::DropStash => self.ask_drop_stash(),
+            PaletteAction::PopStash(index) => self.stash_pop(index),
+            PaletteAction::ApplyStash(index) => self.stash_apply(index),
+            PaletteAction::DropStash(index) => self.ask_drop_stash(index),
             PaletteAction::StashAll => self.stash_push(),
-            PaletteAction::Fetch => self.run_project_action(git::fetch),
-            PaletteAction::Pull => self.run_project_action(git::pull),
-            PaletteAction::Push => self.run_project_action(git::push),
+            PaletteAction::Fetch => self.run_project_action(git::fetch, "fetch"),
+            PaletteAction::Pull => self.run_project_action(git::pull, "pull"),
+            PaletteAction::Push => self.run_project_action(git::push, "push"),
             PaletteAction::Filter => self.focus_filter(),
             PaletteAction::FocusChanges => self.ui.files.focus(),
             PaletteAction::FocusDiff => self.ui.diff.code_views().0.focus(),
@@ -343,7 +343,6 @@ impl Controller {
                 entries.push(PaletteEntry::new(A::Push, "push", "P"));
                 entries.push(PaletteEntry::new(A::Filter, "filter projects", "/"));
                 entries.push(PaletteEntry::new(A::ShowBranches, "branches", "b"));
-                entries.push(PaletteEntry::new(A::ShowStashes, "stashes", "z"));
             }
             PaletteContext::Files => {
                 if let Some(file) = state.selected_file() {
@@ -362,7 +361,6 @@ impl Controller {
                 }
                 entries.push(PaletteEntry::new(A::Commit, "commit staged changes", "c"));
                 entries.push(PaletteEntry::new(A::Amend, "amend last commit", "C"));
-                entries.push(PaletteEntry::new(A::StashAll, "stash all changes", "S"));
             }
             PaletteContext::Diff => {
                 entries.push(PaletteEntry::new(
@@ -372,7 +370,6 @@ impl Controller {
                 ));
                 entries.push(PaletteEntry::new(A::Commit, "commit staged changes", "c"));
                 entries.push(PaletteEntry::new(A::Amend, "amend last commit", "C"));
-                entries.push(PaletteEntry::new(A::StashAll, "stash all changes", "S"));
             }
             PaletteContext::Branches => {
                 if let Some(branch) = state.branches.get(state.branch_sel) {
@@ -391,32 +388,27 @@ impl Controller {
                     "b/esc",
                 ));
             }
-            PaletteContext::Stashes => {
-                if let Some(stash) = state.stashes.get(state.stash_sel) {
+            PaletteContext::History => {
+                if let Some((index, stash)) = state.selected_stash() {
                     entries.push(PaletteEntry::new(
-                        A::PopStash,
+                        A::PopStash(index),
                         format!("pop {}", stash.reference),
-                        "enter",
+                        "",
                     ));
                     entries.push(PaletteEntry::new(
-                        A::ApplyStash,
+                        A::ApplyStash(index),
                         format!("apply {}", stash.reference),
-                        "a",
+                        "",
                     ));
                     entries.push(PaletteEntry::new(
-                        A::DropStash,
+                        A::DropStash(index),
                         format!("drop {}", stash.reference),
-                        "d",
+                        "",
                     ));
                 }
-                entries.push(PaletteEntry::new(A::StashAll, "stash all changes", "S"));
-                entries.push(PaletteEntry::new(
-                    A::BackToProjects,
-                    "back to projects",
-                    "z/esc",
-                ));
             }
         }
+        entries.push(PaletteEntry::new(A::StashAll, "stash all changes", "S"));
         entries.push(PaletteEntry::new(A::Refresh, "refresh projects", "r"));
         entries.push(PaletteEntry::new(A::Quit, "quit", "q"));
         entries
@@ -428,6 +420,23 @@ impl Controller {
             self.open_palette();
             cx.stop_propagation();
             return;
+        }
+        if self.filter_focused() {
+            if key.matches("ctrl+f") {
+                self.run_project_action(git::fetch, "fetch");
+                cx.stop_propagation();
+                return;
+            }
+            if key.matches("ctrl+p") {
+                self.run_project_action(git::pull, "pull");
+                cx.stop_propagation();
+                return;
+            }
+            if key.matches("shift+p") || key.matches("P") {
+                self.run_project_action(git::push, "push");
+                cx.stop_propagation();
+                return;
+            }
         }
         if self.state.borrow().palette.is_some() {
             if key.matches("tab") || key.matches("shift+tab") {
@@ -459,9 +468,9 @@ impl Controller {
         if !self.filter_focused() {
             return;
         }
-        let action = if key.matches("up") || key.matches("ctrl+p") {
+        let action = if key.matches("up") {
             TableAction::MoveUp
-        } else if key.matches("down") || key.matches("ctrl+n") {
+        } else if key.matches("down") {
             TableAction::MoveDown
         } else if key.matches("pageup") {
             TableAction::PageUp
@@ -474,9 +483,55 @@ impl Controller {
         match nav {
             Nav::Projects => self.ui.projects.perform(action),
             Nav::Branches => self.ui.branches.perform(action),
-            Nav::Stashes => self.ui.stashes.perform(action),
         };
         cx.stop_propagation();
+    }
+
+    fn history_focused(&self) -> bool {
+        self.app
+            .focused()
+            .is_some_and(|focused| focused.is(&self.ui.commits_view))
+    }
+
+    fn select_history(&self, index: usize) {
+        if index >= self.state.borrow().history_len() {
+            return;
+        }
+        self.state.borrow_mut().history_sel = index;
+        self.ui.commits_view.focus();
+        self.sync();
+    }
+
+    fn navigate_history(self: &Rc<Self>, cx: &mut Cx<'_>, key: &KeyEvent) {
+        {
+            let state = self.state.borrow();
+            if state.confirm.is_some() || state.prompt.is_some() {
+                return;
+            }
+        }
+        if !self.history_focused() {
+            return;
+        }
+        let len = self.state.borrow().history_len();
+        if len == 0 {
+            return;
+        }
+        if key.matches("up") || key.matches("k") {
+            let mut state = self.state.borrow_mut();
+            state.history_sel = state.history_sel.saturating_sub(1);
+            drop(state);
+            self.sync();
+            cx.stop_propagation();
+        } else if key.matches("down") || key.matches("j") {
+            let mut state = self.state.borrow_mut();
+            state.history_sel = (state.history_sel + 1).min(len - 1);
+            drop(state);
+            self.sync();
+            cx.stop_propagation();
+        } else if key.matches("esc") {
+            self.ui.filter.focus();
+            cx.stop_propagation();
+        }
     }
 
     /// Restores the terminal for a git command that may prompt (signing, credentials, hooks).
@@ -534,6 +589,7 @@ impl Controller {
             state.diff.clear();
             state.diff_label.clear();
             state.commits.clear();
+            state.history_sel = 0;
             state.loading = true;
         }
         self.sync();
@@ -625,10 +681,12 @@ impl Controller {
                     let mut snapshot = None;
                     let mut last_commit = None;
                     let mut commits = None;
+                    let mut stashes = None;
                     if project {
                         snapshot = git::snapshot(&path).ok();
                         last_commit = Some(git::last_commit(&path));
                         commits = Some(git::commits(&path).unwrap_or_default());
+                        stashes = Some(git::stashes(&path).unwrap_or_default());
                     }
                     let key = file.as_ref().map(|file| (file.path.clone(), file.staged));
                     let diff = file.as_ref().map(|file| git::diff(&path, file));
@@ -637,6 +695,7 @@ impl Controller {
                         snapshot,
                         last_commit,
                         commits,
+                        stashes,
                         file: key,
                         diff,
                     });
@@ -663,11 +722,13 @@ impl Controller {
                 let result = git::fetch(&path);
                 let snapshot = git::snapshot(&path).ok();
                 let last_commit = git::last_commit(&path);
+                let commits = git::commits(&path).ok();
                 let _ = proxy.send(Fetched {
                     path,
                     result,
                     snapshot,
                     last_commit,
+                    commits,
                 });
             });
         });
@@ -723,6 +784,10 @@ impl Controller {
                     state.commits = commits.clone();
                     state.loading = false;
                 }
+                if let Some(stashes) = &loaded.stashes {
+                    state.stashes = stashes.clone();
+                }
+                state.clamp_history_sel();
                 let file_applies = loaded.file.as_ref().is_some_and(|(path, staged)| {
                     state.selected_file().map(|file| (&file.path, file.staged))
                         == Some((path, *staged))
@@ -761,6 +826,7 @@ impl Controller {
                 .map(|file| (file.path.clone(), file.staged))
         };
         let mut diff_lost = false;
+        let mut refresh_diff = false;
         {
             let mut state = self.state.borrow_mut();
             if let Some(index) = state
@@ -793,6 +859,12 @@ impl Controller {
                         state.diff_label.clear();
                         diff_lost = true;
                     }
+                    if let Some(commits) = &fetched.commits {
+                        state.commits = commits.clone();
+                        state.loading = false;
+                    }
+                    state.clamp_history_sel();
+                    refresh_diff = state.selected_file().is_some();
                 }
             }
         }
@@ -804,7 +876,7 @@ impl Controller {
             self.state.borrow_mut().message(message, error);
         }
         self.sync();
-        if diff_lost {
+        if diff_lost || refresh_diff {
             self.schedule_load(false);
         }
     }
@@ -833,11 +905,16 @@ impl Controller {
                 state.diff.clear();
                 state.diff_label.clear();
                 state.commits.clear();
-                state.loading = true;
+                state.history_sel = 0;
+                state.loading = after.is_some();
             }
             self.sync();
-            self.schedule_load(true);
-            self.schedule_fetch();
+            if after.is_some() {
+                self.schedule_load(true);
+                self.schedule_fetch();
+            } else {
+                self.cancel_timers();
+            }
         } else {
             self.sync();
         }
@@ -848,7 +925,6 @@ impl Controller {
         match nav {
             Nav::Projects => self.launch(cx),
             Nav::Branches => self.checkout_selected(),
-            Nav::Stashes => self.stash_pop_selected(),
         }
     }
 
@@ -967,26 +1043,6 @@ impl Controller {
         self.ui.branches.focus();
     }
 
-    fn open_stashes(&self) {
-        let Some(repo) = self.current_repo() else {
-            return;
-        };
-        match git::stashes(&repo) {
-            Ok(stashes) => {
-                let mut state = self.state.borrow_mut();
-                state.stashes = stashes;
-                state.stash_sel = 0;
-                state.nav = Nav::Stashes;
-            }
-            Err(error) => {
-                self.report(error, true);
-                return;
-            }
-        }
-        self.sync();
-        self.ui.stashes.focus();
-    }
-
     fn close_nav(&self) {
         self.state.borrow_mut().nav = Nav::Projects;
         self.sync();
@@ -1048,13 +1104,13 @@ impl Controller {
         });
     }
 
-    fn stash_pop_selected(self: &Rc<Self>) {
+    fn stash_pop(self: &Rc<Self>, index: usize) {
         let (reference, repo) = {
             let state = self.state.borrow();
             let Some(project) = state.selected_project() else {
                 return;
             };
-            let Some(stash) = state.stashes.get(state.stash_sel) else {
+            let Some(stash) = state.stashes.get(index) else {
                 return;
             };
             (stash.reference.clone(), project.path.clone())
@@ -1064,18 +1120,17 @@ impl Controller {
                 Ok(summary) => controller.state.borrow_mut().message(summary, false),
                 Err(error) => controller.state.borrow_mut().message(error, true),
             }
-            controller.reload_stashes(&repo);
             controller.refresh_path(&repo, None);
         });
     }
 
-    fn stash_apply_selected(self: &Rc<Self>) {
+    fn stash_apply(self: &Rc<Self>, index: usize) {
         let (reference, repo) = {
             let state = self.state.borrow();
             let Some(project) = state.selected_project() else {
                 return;
             };
-            let Some(stash) = state.stashes.get(state.stash_sel) else {
+            let Some(stash) = state.stashes.get(index) else {
                 return;
             };
             (stash.reference.clone(), project.path.clone())
@@ -1085,13 +1140,11 @@ impl Controller {
                 Ok(summary) => controller.state.borrow_mut().message(summary, false),
                 Err(error) => controller.state.borrow_mut().message(error, true),
             }
-            controller.reload_stashes(&repo);
             controller.refresh_path(&repo, None);
         });
     }
 
-    fn ask_drop_stash(&self) {
-        let index = self.state.borrow().stash_sel;
+    fn ask_drop_stash(&self, index: usize) {
         if self.state.borrow().stashes.get(index).is_none() {
             return;
         }
@@ -1115,43 +1168,48 @@ impl Controller {
                 Ok(summary) => controller.state.borrow_mut().message(summary, false),
                 Err(error) => controller.state.borrow_mut().message(error, true),
             }
-            controller.reload_stashes(&repo);
+            controller.load_stashes(&repo);
             controller.sync();
         });
     }
 
-    fn reload_stashes(&self, repo: &Path) {
+    fn load_stashes(&self, repo: &Path) {
         match git::stashes(repo) {
             Ok(stashes) => {
                 let mut state = self.state.borrow_mut();
                 state.stashes = stashes;
-                state.stash_sel = state.stash_sel.min(state.stashes.len().saturating_sub(1));
+                state.clamp_history_sel();
             }
-            Err(error) => {
-                self.state.borrow_mut().message(error, true);
-            }
+            Err(error) => self.state.borrow_mut().message(error, true),
         }
     }
 
-    fn run_project_action(self: &Rc<Self>, action: fn(&Path) -> Result<String, String>) {
-        let Some(repo) = self.current_repo() else {
+    fn run_project_action(&self, action: fn(&Path) -> Result<String, String>, label: &str) {
+        let Some(path) = self.current_repo() else {
             return;
         };
-        let keep = self
-            .state
-            .borrow()
-            .selected_file()
-            .map(|file| file.path.clone());
-        self.suspend(move |controller| {
-            match action(&repo) {
-                Ok(summary) => controller.state.borrow_mut().message(summary, false),
-                Err(error) => {
-                    controller.state.borrow_mut().message(error, true);
-                    controller.sync();
-                    return;
-                }
-            }
-            controller.refresh_path(&repo, keep);
+        if !self.fetching.borrow_mut().insert(path.clone()) {
+            self.state
+                .borrow_mut()
+                .message(format!("{label} already running…"), false);
+            self.sync();
+            return;
+        }
+        self.state.borrow_mut().message(format!("{label}…"), false);
+        self.sync();
+        let proxy = self.app.proxy();
+        std::thread::spawn(move || {
+            let result = action(&path);
+            let snapshot = git::snapshot(&path).ok();
+            let last_commit = git::last_commit(&path);
+            let commits = git::commits(&path).ok();
+            let _ = proxy.send(Fetched {
+                path,
+                result,
+                snapshot,
+                last_commit,
+                commits,
+            });
         });
     }
 
@@ -1216,6 +1274,8 @@ impl Controller {
         }
         self.load_diff();
         self.load_commits();
+        self.load_stashes(path);
+        self.state.borrow_mut().clamp_history_sel();
         self.state.borrow_mut().loading = false;
         self.sync();
     }
@@ -1275,7 +1335,9 @@ impl Controller {
                 state.diff.clear();
                 state.diff_label.clear();
                 state.commits.clear();
+                state.history_sel = 0;
             }
+            state.clamp_history_sel();
             state.loading = selected.is_some();
         }
         self.sync();
@@ -1294,6 +1356,10 @@ impl Controller {
         self.cancel_timers();
         self.load_diff();
         self.load_commits();
+        if let Some(path) = self.current_repo() {
+            self.load_stashes(&path);
+        }
+        self.state.borrow_mut().clamp_history_sel();
         self.state.borrow_mut().loading = false;
         self.sync();
         self.ui.filter.focus();
@@ -1343,6 +1409,11 @@ impl Controller {
             return;
         }
 
+        if key.matches("ctrl+k") {
+            self.open_palette();
+            return;
+        }
+
         if key.matches("q") {
             cx.quit();
             return;
@@ -1373,16 +1444,14 @@ impl Controller {
                     self.open_commit(true);
                 } else if key.matches("b") {
                     self.open_branches();
-                } else if key.matches("z") {
-                    self.open_stashes();
                 } else if key.matches("S") {
                     self.stash_push();
                 } else if key.matches("f") {
-                    self.run_project_action(git::fetch);
+                    self.run_project_action(git::fetch, "fetch");
                 } else if key.matches("p") {
-                    self.run_project_action(git::pull);
+                    self.run_project_action(git::pull, "pull");
                 } else if key.matches("P") {
-                    self.run_project_action(git::push);
+                    self.run_project_action(git::push, "push");
                 } else if key.matches("esc") {
                     let filter_focused = self
                         .app
@@ -1398,22 +1467,11 @@ impl Controller {
                 if key.matches("b") || key.matches("esc") {
                     self.close_nav();
                 } else if key.matches("f") {
-                    self.run_project_action(git::fetch);
+                    self.run_project_action(git::fetch, "fetch");
                 } else if key.matches("p") {
-                    self.run_project_action(git::pull);
+                    self.run_project_action(git::pull, "pull");
                 } else if key.matches("P") {
-                    self.run_project_action(git::push);
-                }
-            }
-            Nav::Stashes => {
-                if key.matches("z") || key.matches("esc") {
-                    self.close_nav();
-                } else if key.matches("S") {
-                    self.stash_push();
-                } else if key.matches("a") {
-                    self.stash_apply_selected();
-                } else if key.matches("d") {
-                    self.ask_drop_stash();
+                    self.run_project_action(git::push, "push");
                 }
             }
         }

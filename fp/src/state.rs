@@ -6,7 +6,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub enum Nav {
     Projects,
     Branches,
-    Stashes,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -34,11 +33,10 @@ pub enum PaletteAction {
     Commit,
     Amend,
     ShowBranches,
-    ShowStashes,
     Checkout,
-    PopStash,
-    ApplyStash,
-    DropStash,
+    PopStash(usize),
+    ApplyStash(usize),
+    DropStash(usize),
     StashAll,
     Fetch,
     Pull,
@@ -55,10 +53,13 @@ pub enum PaletteAction {
 pub enum PaletteContext {
     Projects,
     Branches,
-    Stashes,
     Files,
     Diff,
+    History,
 }
+
+/// Rows shown in the combined stashes and commits panel.
+pub const HISTORY_ROWS: usize = 24;
 
 pub struct PaletteEntry {
     pub action: PaletteAction,
@@ -237,7 +238,8 @@ pub struct State {
     pub branch_sel: usize,
     pub commits: Vec<Commit>,
     pub stashes: Vec<Stash>,
-    pub stash_sel: usize,
+    /// Index into the combined stashes-then-commits list.
+    pub history_sel: usize,
     pub filter: String,
     pub prompt: Option<Prompt>,
     pub confirm: Option<Confirm>,
@@ -264,7 +266,7 @@ impl State {
             branch_sel: 0,
             commits: Vec::new(),
             stashes: Vec::new(),
-            stash_sel: 0,
+            history_sel: 0,
             filter: String::new(),
             prompt: None,
             confirm: None,
@@ -284,6 +286,22 @@ impl State {
 
     pub fn selected_project_index(&self) -> Option<usize> {
         self.visible.get(self.project_sel).copied()
+    }
+
+    pub fn history_len(&self) -> usize {
+        (self.stashes.len() + self.commits.len()).min(HISTORY_ROWS)
+    }
+
+    pub fn clamp_history_sel(&mut self) {
+        self.history_sel = self.history_sel.min(self.history_len().saturating_sub(1));
+    }
+
+    pub fn selected_stash(&self) -> Option<(usize, &Stash)> {
+        if self.history_sel < self.stashes.len() && self.history_sel < self.history_len() {
+            Some((self.history_sel, &self.stashes[self.history_sel]))
+        } else {
+            None
+        }
     }
 
     pub fn selected_file(&self) -> Option<&FileRow> {

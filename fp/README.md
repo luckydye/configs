@@ -45,9 +45,22 @@ With the filter focused (the starting state):
 | `↑` / `↓`, `ctrl-p` / `ctrl-n` | move the project selection |
 | `enter` | open the selected project's VM/Rex session |
 | `esc` | clear the filter |
+| `ctrl-f` / `ctrl-p` | fetch / pull the selected project |
+| `shift-p` | push the selected project |
 | `ctrl-k` | command palette for the current panel |
-| `tab` | focus the changes panel |
+| `tab` | focus the commits/stashes list (again for changes) |
 | `ctrl-c` | quit |
+
+With the commits/stashes list focused:
+
+| Key | Action |
+| --- | --- |
+| `j` / `k`, `↑` / `↓` | move through stashes and commits |
+| `ctrl-k` | actions for the selected stash (pop, apply, drop) |
+| `esc` | back to the filter |
+| `tab` | focus the changes panel |
+
+Clicking a stash or commit row also selects it.
 
 With the changes or diff panel focused:
 
@@ -58,7 +71,6 @@ With the changes or diff panel focused:
 | `d` | discard the selected file (asks first) |
 | `c` / `C` | commit / amend with a typed message |
 | `b` | branch panel; enter checks out |
-| `z` | stash panel; enter pops, `a` applies, `d` drops |
 | `S` | stash everything, including untracked files |
 | `f` / `p` / `P` | fetch / pull / push |
 | `:` | command palette |
@@ -66,9 +78,11 @@ With the changes or diff panel focused:
 | `r` | rescan all projects |
 | `q` | quit |
 
+Stashes are listed at the top of the Commits panel and are selectable: focus the list with `tab`, move with `j`/`k`, and use `ctrl-k` for the selected stash's actions. The palette only shows stash actions for that selection, not every stash.
+
 The palette lists only actions for the focused panel and the current selection, for example `stage notes.txt`, `checkout feature`, or `pop stash@{0}`. Type to filter it, ↑/↓ to move, enter to run, esc to close.
 
-Git commands that may prompt (commit signing, hooks, credentials) release the terminal while they run and then redraw.
+Commits (signing, hooks) and a few other actions release the terminal while they run and then redraw. Fetch, pull, and push run in the background: the TUI stays on screen, shows the progress message, and updates the project when they finish.
 
 On a fresh VM, Rex.app's first SSH connection can take several seconds. `fp` does not block on it: the session is created, the terminal returns, and a small background helper focuses the session in Rex.app as soon as the host is connected.
 

@@ -231,18 +231,22 @@ fn branch_names(repo: &Path, hashes: &[&str]) -> HashMap<String, String> {
 
 fn initials(name: &str) -> String {
     let words: Vec<&str> = name.split_whitespace().collect();
-    let first = words.first().and_then(|word| word.chars().next());
-    let last = words.last().and_then(|word| word.chars().next());
-    let mut initials = String::new();
-    if let Some(character) = first {
-        initials.extend(character.to_uppercase());
+    match words.as_slice() {
+        [] => String::new(),
+        // One word: use its first two letters so the column still has two.
+        [word] => word.chars().take(2).flat_map(char::to_uppercase).collect(),
+        // Several words: the first letter of the first and of the last.
+        [first, .., last] => {
+            let mut initials = String::new();
+            if let Some(character) = first.chars().next() {
+                initials.extend(character.to_uppercase());
+            }
+            if let Some(character) = last.chars().next() {
+                initials.extend(character.to_uppercase());
+            }
+            initials
+        }
     }
-    if last != first
-        && let Some(character) = last
-    {
-        initials.extend(character.to_uppercase());
-    }
-    initials
 }
 
 fn run_input(repo: &Path, args: &[&str], input: &str) -> Result<String, String> {

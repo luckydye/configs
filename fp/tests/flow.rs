@@ -102,6 +102,7 @@ fn stage_then_unstage_a_file() {
     let (app, _controller) = app_for(root.path());
 
     app.press("tab");
+    app.press("tab");
     app.press("space");
     assert!(git(&repo, &["diff", "--cached", "--name-only"]).contains("notes.txt"));
 
@@ -115,6 +116,7 @@ fn commit_typed_message() {
     let repo = modified(root.path());
     let (app, _controller) = app_for(root.path());
 
+    app.press("tab");
     app.press("tab");
     app.press("space");
     app.press("c");
@@ -141,6 +143,7 @@ fn filter_narrows_projects_and_branch_panel_toggles() {
     assert!(app.render().text().contains("beta"));
 
     app.press("tab");
+    app.press("tab");
     app.press("b");
     assert!(matches!(state.borrow().nav, Nav::Branches));
     app.press("esc");
@@ -153,6 +156,7 @@ fn discard_asks_before_touching_the_worktree() {
     let repo = modified(root.path());
     let (app, _controller) = app_for(root.path());
 
+    app.press("tab");
     app.press("tab");
     app.press("d");
     app.press("n");
@@ -178,8 +182,10 @@ fn stash_all_then_pop() {
     app.press("tab");
     app.press("S");
     assert!(git(&repo, &["stash", "list"]).contains("stash@{0}"));
+    assert!(app.render().text().contains("stash@{0}"));
 
-    app.press("z");
+    app.press(":");
+    app.type_text("pop");
     app.press("enter");
     let notes = fs::read_to_string(repo.join("notes.txt")).expect("read notes");
     let status = git(&repo, &["status", "--short"]);
@@ -194,6 +200,7 @@ fn branch_panel_checks_out_the_selected_branch() {
     git(&repo, &["branch", "feature"]);
     let (app, controller) = app_for(root.path());
 
+    app.press("tab");
     app.press("tab");
     app.press("b");
     let (current, feature) = {
@@ -276,6 +283,7 @@ fn palette_shows_actions_for_the_focused_panel_and_runs_one() {
     let repo = modified(root.path());
     let (app, controller) = app_for(root.path());
 
+    app.press("tab");
     app.press("tab");
     app.press(":");
     {
@@ -435,8 +443,98 @@ fn commits_carry_author_initials_and_branch() {
         .trim()
         .to_string();
     let commits = fp::git::commits(&repo).expect("commits");
-    assert_eq!(commits[0].initials, "T");
+    assert_eq!(commits[0].initials, "TE");
     assert_eq!(commits[0].subject, "init");
     assert_eq!(commits[0].branch.as_deref(), Some(branch.as_str()));
     assert!(commits[0].hash.len() <= 8 && !commits[0].hash.is_empty());
+}
+
+#[test]
+fn filter_actions_do_not_type_into_the_query() {
+    let root = TempRoot::new("filter-actions");
+    repo(root.path(), "alpha");
+    let (app, controller) = app_for(root.path());
+
+    app.press("ctrl+p");
+    assert!(controller.state().borrow().filter.is_empty());
+    app.press("shift+p");
+    assert!(controller.state().borrow().filter.is_empty());
+    app.press("ctrl+f");
+    assert!(controller.state().borrow().filter.is_empty());
+}
+
+#[test]
+fn history_selects_stashes_and_commits() {
+    let root = TempRoot::new("history");
+    let repo = modified(root.path());
+    git(&repo, &["stash", "push", "-u", "-m", "wip"]);
+    let (app, controller) = app_for(root.path());
+
+    app.press("tab");
+    {
+        let state = controller.state();
+        let state = state.borrow();
+        assert!(state.history_len() >= 2);
+        assert!(state.selected_stash().is_some());
+    }
+
+    app.press("down");
+    assert!(controller.state().borrow().selected_stash().is_none());
+    app.press("up");
+    assert!(controller.state().borrow().selected_stash().is_some());
+    app.press("enter");
+    let stashes = git(&repo, &["stash", "list"]);
+    assert!(stashes.contains("wip"), "{stashes}");
+
+    app.press("ctrl+k");
+    {
+        let state = controller.state();
+        let state = state.borrow();
+        let palette = state.palette.as_ref().expect("palette");
+        let labels: Vec<&str> = palette
+            .entries
+            .iter()
+            .map(|entry| entry.label.as_str())
+            .collect();
+        assert!(
+            labels
+                .iter()
+                .any(|label| label.starts_with("pop stash@{0}")),
+            "{labels:?}"
+        );
+        assert!(
+            !labels
+                .iter()
+                .any(|label| label.starts_with("pop stash@{1}")),
+            "{labels:?}"
+        );
+    }
+    app.press("esc");
+}
+
+#[test]
+fn clicking_history_rows_selects_them() {
+    let root = TempRoot::new("history-click");
+    let repo = modified(root.path());
+    git(&repo, &["stash", "push", "-u", "-m", "wip"]);
+    let (app, controller) = app_for(root.path());
+
+    let screen = app.render().text();
+    let stash_y = screen
+        .lines()
+        .position(|line| line.contains("stash@{0}"))
+        .expect("stash row") as u16;
+    let commit_y = screen
+        .lines()
+        .position(|line| line.contains("init"))
+        .expect("commit row") as u16;
+
+    app.click(40, stash_y);
+    assert!(controller.state().borrow().selected_stash().is_some());
+
+    app.click(40, commit_y);
+    assert!(controller.state().borrow().selected_stash().is_none());
+
+    app.click(40, stash_y);
+    assert!(controller.state().borrow().selected_stash().is_some());
 }
