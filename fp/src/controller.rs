@@ -1,7 +1,7 @@
 use crate::git;
 use crate::state::{
-    self, Confirm, Nav, Palette, PaletteAction, PaletteContext, PaletteEntry, Project, Prompt,
-    State,
+    self, Confirm, HistoryTarget, Nav, Palette, PaletteAction, PaletteContext, PaletteEntry,
+    Project, Prompt, State,
 };
 use crate::ui::{self, Ui};
 use opentui::prelude::*;
@@ -23,6 +23,8 @@ pub struct Loaded {
     pub stashes: Option<Vec<git::Stash>>,
     pub file: Option<(String, bool)>,
     pub diff: Option<Result<String, String>>,
+    pub history: Option<HistoryTarget>,
+    pub history_diff: Option<Result<String, String>>,
 }
 
 /// Delivered after a background fetch of a selected project.
@@ -50,7 +52,6 @@ impl Controller {
             let mut state = state.borrow_mut();
             state.replace_projects(cached, None);
             state.load_files();
-            state.file_sel = 0;
         }
         let ui = ui::build(app);
         let controller = Rc::new(Self {
@@ -77,13 +78,13 @@ impl Controller {
         controller
             .ui
             .projects
-            .on_select(move |cx, _index| c.launch(cx));
+            .on_click(move |_cx, _event| c.focus_filter());
 
         let c = controller.clone();
         controller
             .ui
             .files
-            .on_change(move |_cx, index| c.select_file(index));
+            .on_change(move |_cx, index| c.select_change(index));
 
         let c = controller.clone();
         controller.ui.files.on_select(move |_cx, _index| {
@@ -105,12 +106,28 @@ impl Controller {
         let c = controller.clone();
         controller
             .ui
+            .review
+            .on_change(move |_cx, index| c.select_review(index));
+
+        let c = controller.clone();
+        controller
+            .ui
+            .review
+            .on_click(move |_cx, _event| c.focus_filter());
+
+        let c = controller.clone();
+        controller
+            .ui
             .commits_view
             .on_key(move |cx, key| c.navigate_history(cx, key));
 
         for (index, line) in controller.ui.commit_lines.iter().enumerate() {
             let c = controller.clone();
-            line.on_click(move |_cx, _event| c.select_history(index));
+            line.on_mouse(move |_cx, event| {
+                if event.kind == MouseEventKind::Down(MouseButton::Left) {
+                    c.select_history(index);
+                }
+            });
         }
 
         let c = controller.clone();
@@ -203,7 +220,8 @@ impl Controller {
     }
 
     fn focus_filter(&self) {
-        if self.state.borrow().nav != Nav::Projects {
+        let nav = self.state.borrow().nav;
+        if nav != Nav::Projects && nav != Nav::Review {
             self.state.borrow_mut().nav = Nav::Projects;
             self.sync();
         }
@@ -211,6 +229,9 @@ impl Controller {
     }
 
     fn current_context(&self) -> PaletteContext {
+        if self.state.borrow().nav == Nav::Review {
+            return PaletteContext::Review;
+        }
         let Some(focused) = self.app.focused() else {
             return PaletteContext::Projects;
         };
@@ -237,6 +258,7 @@ impl Controller {
             PaletteContext::Files => self.ui.files.focus(),
             PaletteContext::Diff => self.ui.diff.code_views().0.focus(),
             PaletteContext::History => self.ui.commits_view.focus(),
+            PaletteContext::Review => self.ui.filter.focus(),
         }
     }
 
@@ -308,6 +330,9 @@ impl Controller {
             PaletteAction::Commit => self.open_commit(false),
             PaletteAction::Amend => self.open_commit(true),
             PaletteAction::ShowBranches => self.open_branches(),
+            PaletteAction::Review => self.start_review(),
+            PaletteAction::ExitReview => self.exit_review(),
+            PaletteAction::ReloadReview => self.reload_review(),
             PaletteAction::Checkout => self.checkout_selected(),
             PaletteAction::PopStash(index) => self.stash_pop(index),
             PaletteAction::ApplyStash(index) => self.stash_apply(index),
@@ -345,18 +370,31 @@ impl Controller {
                 entries.push(PaletteEntry::new(A::ShowBranches, "branches", "b"));
             }
             PaletteContext::Files => {
-                if let Some(file) = state.selected_file() {
-                    let path = file.display_path();
-                    entries.push(if file.staged {
-                        PaletteEntry::new(A::Stage, format!("unstage {path}"), "space")
-                    } else {
-                        PaletteEntry::new(A::Stage, format!("stage {path}"), "space")
-                    });
-                    entries.push(PaletteEntry::new(
-                        A::Discard,
-                        format!("discard {path}"),
-                        "d",
-                    ));
+                match state.change_nodes().get(state.file_sel) {
+                    Some(crate::state::ChangeNode::File { row, .. }) => {
+                        let file = &state.files[*row];
+                        let path = file.display_path();
+                        entries.push(if file.staged {
+                            PaletteEntry::new(A::Stage, format!("unstage {path}"), "space")
+                        } else {
+                            PaletteEntry::new(A::Stage, format!("stage {path}"), "space")
+                        });
+                        entries.push(PaletteEntry::new(
+                            A::Discard,
+                            format!("discard {path}"),
+                            "d",
+                        ));
+                    }
+                    Some(crate::state::ChangeNode::Dir { label, staged, .. }) => {
+                        entries.push(if *staged {
+                            PaletteEntry::new(A::Stage, format!("unstage {label}/"), "space")
+                        } else {
+                            PaletteEntry::new(A::Stage, format!("stage {label}/"), "space")
+                        });
+                    }
+                    _ => {}
+                }
+                if state.selected_file().is_some() {
                     entries.push(PaletteEntry::new(A::FocusDiff, "show diff", "enter"));
                 }
                 entries.push(PaletteEntry::new(A::Commit, "commit staged changes", "c"));
@@ -382,11 +420,16 @@ impl Controller {
                 entries.push(PaletteEntry::new(A::Fetch, "fetch", "f"));
                 entries.push(PaletteEntry::new(A::Pull, "pull", "p"));
                 entries.push(PaletteEntry::new(A::Push, "push", "P"));
+                entries.push(PaletteEntry::new(A::Review, "review branch", "v"));
                 entries.push(PaletteEntry::new(
                     A::BackToProjects,
                     "back to projects",
                     "b/esc",
                 ));
+            }
+            PaletteContext::Review => {
+                entries.push(PaletteEntry::new(A::ExitReview, "exit review", "esc"));
+                entries.push(PaletteEntry::new(A::ReloadReview, "reload review", "r"));
             }
             PaletteContext::History => {
                 if let Some((index, stash)) = state.selected_stash() {
@@ -415,13 +458,28 @@ impl Controller {
     }
 
     /// In fzf the prompt keeps focus while the arrow keys move the list; do the same here.
-    fn navigate_from_filter(&self, cx: &mut Cx<'_>, key: &KeyEvent) {
+    fn navigate_from_filter(self: &Rc<Self>, cx: &mut Cx<'_>, key: &KeyEvent) {
+        if self.state.borrow().confirm.is_some() {
+            if key.matches("enter") || key.matches("linefeed") {
+                self.confirm_accept();
+            } else if key.matches("esc") || key.matches("ctrl+c") {
+                self.state.borrow_mut().confirm = None;
+                self.sync();
+            }
+            cx.stop_propagation();
+            return;
+        }
         if self.filter_focused() && key.matches("ctrl+k") {
             self.open_palette();
             cx.stop_propagation();
             return;
         }
         if self.filter_focused() {
+            if key.matches("ctrl+o") {
+                self.open_branches();
+                cx.stop_propagation();
+                return;
+            }
             if key.matches("ctrl+f") {
                 self.run_project_action(git::fetch, "fetch");
                 cx.stop_propagation();
@@ -465,6 +523,16 @@ impl Controller {
             cx.stop_propagation();
             return;
         }
+        if key.matches("tab") || key.code == KeyCode::Char('\t') {
+            self.app.focus_next();
+            cx.stop_propagation();
+            return;
+        }
+        if key.matches("shift+tab") || key.matches("backtab") || key.code == KeyCode::BackTab {
+            self.app.focus_previous();
+            cx.stop_propagation();
+            return;
+        }
         if !self.filter_focused() {
             return;
         }
@@ -483,8 +551,19 @@ impl Controller {
         match nav {
             Nav::Projects => self.ui.projects.perform(action),
             Nav::Branches => self.ui.branches.perform(action),
+            Nav::Review => self.ui.review.perform(action),
         };
         cx.stop_propagation();
+    }
+
+    fn confirm_accept(self: &Rc<Self>) {
+        let confirm = self.state.borrow_mut().confirm.take();
+        match confirm {
+            Some(Confirm::Discard(index)) => self.discard(index),
+            Some(Confirm::DropStash(index)) => self.drop_stash(index),
+            None => {}
+        }
+        self.sync();
     }
 
     fn history_focused(&self) -> bool {
@@ -499,6 +578,7 @@ impl Controller {
         }
         self.state.borrow_mut().history_sel = index;
         self.ui.commits_view.focus();
+        self.load_diff();
         self.sync();
     }
 
@@ -520,16 +600,19 @@ impl Controller {
             let mut state = self.state.borrow_mut();
             state.history_sel = state.history_sel.saturating_sub(1);
             drop(state);
+            self.load_diff();
             self.sync();
             cx.stop_propagation();
         } else if key.matches("down") || key.matches("j") {
             let mut state = self.state.borrow_mut();
             state.history_sel = (state.history_sel + 1).min(len - 1);
             drop(state);
+            self.load_diff();
             self.sync();
             cx.stop_propagation();
         } else if key.matches("esc") {
             self.ui.filter.focus();
+            self.sync();
             cx.stop_propagation();
         }
     }
@@ -545,14 +628,6 @@ impl Controller {
             .borrow()
             .selected_project()
             .map(|project| project.path.clone())
-    }
-
-    fn current_target(&self) -> Option<(PathBuf, crate::git::FileRow)> {
-        let state = self.state.borrow();
-        Some((
-            state.selected_project()?.path.clone(),
-            state.selected_file()?.clone(),
-        ))
     }
 
     fn report(&self, text: impl Into<String>, error: bool) {
@@ -585,7 +660,6 @@ impl Controller {
             let mut state = self.state.borrow_mut();
             state.project_sel = target;
             state.load_files();
-            state.file_sel = 0;
             state.diff.clear();
             state.diff_label.clear();
             state.commits.clear();
@@ -597,13 +671,19 @@ impl Controller {
         self.schedule_fetch();
     }
 
-    fn select_file(&self, index: usize) {
-        {
-            let mut state = self.state.borrow_mut();
-            if index >= state.files.len() {
+    fn select_change(&self, index: usize) {
+        let target = {
+            let state = self.state.borrow();
+            let count = state.change_nodes().len();
+            if count == 0 {
                 return;
             }
-            state.file_sel = index;
+            index.min(count - 1)
+        };
+        {
+            let mut state = self.state.borrow_mut();
+            state.file_sel = target;
+            state.history_sel = 0;
             state.diff.clear();
             state.diff_label.clear();
         }
@@ -616,27 +696,38 @@ impl Controller {
             let state = self.state.borrow();
             state
                 .selected_project()
-                .map(|project| (project.path.clone(), state.selected_file().cloned()))
+                .map(|project| (project.path.clone(), state.history_target()))
         };
-        let Some((repo, Some(file))) = target else {
+        let Some((repo, Some(target))) = target else {
             let mut state = self.state.borrow_mut();
             state.diff.clear();
             state.diff_label.clear();
             return;
         };
-        match git::diff(&repo, &file) {
-            Ok(diff) => {
-                let mut state = self.state.borrow_mut();
-                state.diff = diff;
-                state.diff_label = file.path.clone();
+        let label = self.state.borrow().history_label();
+        let diff = match &target {
+            HistoryTarget::WorkingTree => {
+                let file = self.state.borrow().selected_file().cloned();
+                let Some(file) = file else {
+                    let mut state = self.state.borrow_mut();
+                    state.diff.clear();
+                    state.diff_label.clear();
+                    return;
+                };
+                git::diff(&repo, &file)
             }
+            HistoryTarget::Stash(reference) => git::stash_diff(&repo, reference),
+            HistoryTarget::Commit(hash) => git::commit_diff(&repo, hash),
+        };
+        let mut state = self.state.borrow_mut();
+        match diff {
+            Ok(diff) => state.diff = diff,
             Err(error) => {
-                let mut state = self.state.borrow_mut();
-                state.diff = error.clone();
-                state.diff_label = file.path.clone();
-                state.message(error, true);
+                state.message(error.clone(), true);
+                state.diff = error;
             }
         }
+        state.diff_label = label;
     }
 
     fn load_commits(&self) {
@@ -666,13 +757,20 @@ impl Controller {
             let Some(selected) = state.selected_project() else {
                 return;
             };
+            let history = state.history_target();
+            let file = if history == Some(HistoryTarget::WorkingTree) {
+                state.selected_file().cloned()
+            } else {
+                None
+            };
             (
                 selected.path.clone(),
-                state.selected_file().cloned(),
+                file,
                 project || state.loading,
+                history,
             )
         };
-        let (path, file, project) = target;
+        let (path, file, project, history) = target;
         let proxy = self.app.proxy();
         let timer = self
             .app
@@ -690,6 +788,13 @@ impl Controller {
                     }
                     let key = file.as_ref().map(|file| (file.path.clone(), file.staged));
                     let diff = file.as_ref().map(|file| git::diff(&path, file));
+                    let history_diff = match &history {
+                        Some(HistoryTarget::Stash(reference)) => {
+                            Some(git::stash_diff(&path, reference))
+                        }
+                        Some(HistoryTarget::Commit(hash)) => Some(git::commit_diff(&path, hash)),
+                        Some(HistoryTarget::WorkingTree) | None => None,
+                    };
                     let _ = proxy.send(Loaded {
                         path,
                         snapshot,
@@ -698,6 +803,8 @@ impl Controller {
                         stashes,
                         file: key,
                         diff,
+                        history,
+                        history_diff,
                     });
                 });
             });
@@ -768,17 +875,21 @@ impl Controller {
                 if loaded.snapshot.is_some() {
                     state.load_files();
                     let had_file = keep.is_some();
-                    let position = keep.and_then(|key| {
+                    let found = keep.as_ref().is_some_and(|(path, staged)| {
                         state
                             .files
                             .iter()
-                            .position(|file| (file.path.clone(), file.staged) == key)
+                            .any(|file| file.path == *path && file.staged == *staged)
                     });
-                    if had_file && position.is_none() {
+                    if had_file && !found {
                         state.diff.clear();
                         state.diff_label.clear();
                     }
-                    state.file_sel = position.unwrap_or(0);
+                    if let Some((path, staged)) = &keep {
+                        state.select_change_entry(path, Some(*staged));
+                    } else {
+                        state.clamp_change_sel();
+                    }
                 }
                 if let Some(commits) = &loaded.commits {
                     state.commits = commits.clone();
@@ -788,24 +899,52 @@ impl Controller {
                     state.stashes = stashes.clone();
                 }
                 state.clamp_history_sel();
-                let file_applies = loaded.file.as_ref().is_some_and(|(path, staged)| {
-                    state.selected_file().map(|file| (&file.path, file.staged))
-                        == Some((path, *staged))
-                });
-                if file_applies && let (Some((path, _)), Some(diff)) = (&loaded.file, &loaded.diff)
-                {
-                    match diff {
-                        Ok(diff) => {
-                            state.diff = diff.clone();
-                            state.diff_label = path.clone();
+                let current = state.history_target();
+                if loaded.history.as_ref() == current.as_ref() {
+                    match current {
+                        Some(HistoryTarget::WorkingTree) => {
+                            let file_applies =
+                                loaded.file.as_ref().is_some_and(|(path, staged)| {
+                                    state.selected_file().map(|file| (&file.path, file.staged))
+                                        == Some((path, *staged))
+                                });
+                            if file_applies
+                                && let (Some((path, _)), Some(diff)) = (&loaded.file, &loaded.diff)
+                            {
+                                match diff {
+                                    Ok(diff) => {
+                                        state.diff = diff.clone();
+                                        state.diff_label = path.clone();
+                                    }
+                                    Err(error) => {
+                                        state.diff = error.clone();
+                                        state.diff_label = path.clone();
+                                        state.message(error.clone(), true);
+                                    }
+                                }
+                            } else if state.selected_file().is_some() {
+                                reschedule = true;
+                            }
                         }
-                        Err(error) => {
-                            state.diff = error.clone();
-                            state.diff_label = path.clone();
-                            state.message(error.clone(), true);
+                        Some(HistoryTarget::Stash(_)) | Some(HistoryTarget::Commit(_)) => {
+                            if let Some(diff) = &loaded.history_diff {
+                                let label = state.history_label();
+                                match diff {
+                                    Ok(diff) => {
+                                        state.diff = diff.clone();
+                                        state.diff_label = label;
+                                    }
+                                    Err(error) => {
+                                        state.diff = error.clone();
+                                        state.diff_label = label;
+                                        state.message(error.clone(), true);
+                                    }
+                                }
+                            }
                         }
+                        None => {}
                     }
-                } else if state.selected_file().is_some() {
+                } else {
                     reschedule = true;
                 }
             }
@@ -842,15 +981,11 @@ impl Controller {
                 state.sort_projects();
                 if selected {
                     state.load_files();
-                    state.file_sel = keep
-                        .clone()
-                        .and_then(|key| {
-                            state
-                                .files
-                                .iter()
-                                .position(|file| (file.path.clone(), file.staged) == key)
-                        })
-                        .unwrap_or(0);
+                    if let Some((path, staged)) = &keep {
+                        state.select_change_entry(path, Some(*staged));
+                    } else {
+                        state.clamp_change_sel();
+                    }
                     let current = state
                         .selected_file()
                         .map(|file| (file.path.clone(), file.staged));
@@ -864,7 +999,7 @@ impl Controller {
                         state.loading = false;
                     }
                     state.clamp_history_sel();
-                    refresh_diff = state.selected_file().is_some();
+                    refresh_diff = state.working_tree_selected() && state.selected_file().is_some();
                 }
             }
         }
@@ -882,6 +1017,19 @@ impl Controller {
     }
 
     fn set_filter(&self, filter: String) {
+        if self.state.borrow().nav == Nav::Review {
+            {
+                let mut state = self.state.borrow_mut();
+                state.filter = filter;
+                let query = state.filter.clone();
+                if let Some(review) = state.review.as_mut() {
+                    review.apply_filter(&query);
+                }
+            }
+            self.load_review_diff();
+            self.sync();
+            return;
+        }
         let before = self
             .state
             .borrow()
@@ -901,7 +1049,6 @@ impl Controller {
             {
                 let mut state = self.state.borrow_mut();
                 state.load_files();
-                state.file_sel = 0;
                 state.diff.clear();
                 state.diff_label.clear();
                 state.commits.clear();
@@ -925,6 +1072,7 @@ impl Controller {
         match nav {
             Nav::Projects => self.launch(cx),
             Nav::Branches => self.checkout_selected(),
+            Nav::Review => self.ui.diff.code_views().0.focus(),
         }
     }
 
@@ -976,24 +1124,55 @@ impl Controller {
     }
 
     fn toggle_stage(&self) {
-        let Some((repo, file)) = self.current_target() else {
+        let Some(repo) = self.current_repo() else {
             return;
         };
-        match git::toggle_stage(&repo, &file) {
-            Ok(()) => {
-                let keep = Some(file.path.clone());
-                self.refresh_current(keep);
+        enum Target {
+            File(git::FileRow),
+            Dir { paths: Vec<String>, staged: bool },
+            None,
+        }
+        let target = {
+            let state = self.state.borrow();
+            match state.change_nodes().get(state.file_sel) {
+                Some(crate::state::ChangeNode::File { row, .. }) => {
+                    Target::File(state.files[*row].clone())
+                }
+                Some(crate::state::ChangeNode::Dir { rows, staged, .. }) => Target::Dir {
+                    paths: rows
+                        .iter()
+                        .map(|row| state.files[*row].path.clone())
+                        .collect(),
+                    staged: *staged,
+                },
+                _ => Target::None,
             }
-            Err(error) => self.report(error, true),
+        };
+        match target {
+            Target::File(file) => match git::toggle_stage(&repo, &file) {
+                Ok(()) => self.refresh_current(Some(file.path)),
+                Err(error) => self.report(error, true),
+            },
+            Target::Dir { paths, staged } => match git::stage_paths(&repo, &paths, !staged) {
+                Ok(()) => self.refresh_current(None),
+                Err(error) => self.report(error, true),
+            },
+            Target::None => {}
         }
     }
 
     fn ask_discard(&self) {
-        let index = self.state.borrow().file_sel;
-        if self.state.borrow().files.get(index).is_none() {
+        let row = {
+            let state = self.state.borrow();
+            match state.change_nodes().get(state.file_sel) {
+                Some(crate::state::ChangeNode::File { row, .. }) => Some(*row),
+                _ => None,
+            }
+        };
+        let Some(row) = row else {
             return;
-        }
-        self.state.borrow_mut().confirm = Some(Confirm::Discard(index));
+        };
+        self.state.borrow_mut().confirm = Some(Confirm::Discard(row));
         self.sync();
     }
 
@@ -1041,6 +1220,150 @@ impl Controller {
         }
         self.sync();
         self.ui.branches.focus();
+    }
+
+    fn start_review(&self) {
+        let Some(repo) = self.current_repo() else {
+            return;
+        };
+        let head = {
+            let state = self.state.borrow();
+            state
+                .branches
+                .get(state.branch_sel)
+                .map(|branch| branch.name.clone())
+        };
+        let Some(head) = head else {
+            return;
+        };
+        let Some(base) = git::default_branch(&repo) else {
+            self.report("no default branch (main or develop)", true);
+            return;
+        };
+        match git::review_files(&repo, &base, &head) {
+            Ok(files) => {
+                let mut state = self.state.borrow_mut();
+                state.filter.clear();
+                let mut review = crate::state::Review {
+                    base,
+                    head,
+                    files,
+                    visible: Vec::new(),
+                    selected: 0,
+                    diff: String::new(),
+                    diff_label: String::new(),
+                };
+                review.apply_filter("");
+                state.review = Some(review);
+                state.nav = Nav::Review;
+            }
+            Err(error) => {
+                self.report(error, true);
+                return;
+            }
+        }
+        self.ui.filter.set_value("");
+        self.load_review_diff();
+        self.sync();
+        self.ui.filter.focus();
+    }
+
+    fn reload_review(&self) {
+        let (repo, base, head) = {
+            let state = self.state.borrow();
+            let Some(review) = state.review.as_ref() else {
+                return;
+            };
+            let Some(project) = state.selected_project() else {
+                return;
+            };
+            (
+                project.path.clone(),
+                review.base.clone(),
+                review.head.clone(),
+            )
+        };
+        match git::review_files(&repo, &base, &head) {
+            Ok(files) => {
+                let mut state = self.state.borrow_mut();
+                let filter = state.filter.clone();
+                let selected = state
+                    .review
+                    .as_ref()
+                    .and_then(|review| review.selected_file().map(|file| file.path.clone()));
+                if let Some(review) = state.review.as_mut() {
+                    review.files = files;
+                    review.apply_filter(&filter);
+                    if let Some(path) = selected {
+                        review.selected = review
+                            .visible
+                            .iter()
+                            .position(|index| review.files[*index].path == path)
+                            .unwrap_or(0);
+                    }
+                }
+            }
+            Err(error) => {
+                self.report(error, true);
+                return;
+            }
+        }
+        self.load_review_diff();
+        self.sync();
+    }
+
+    fn exit_review(&self) {
+        {
+            let mut state = self.state.borrow_mut();
+            state.review = None;
+            state.nav = Nav::Branches;
+            state.filter.clear();
+        }
+        self.ui.filter.set_value("");
+        self.sync();
+        self.ui.branches.focus();
+    }
+
+    fn select_review(&self, index: usize) {
+        {
+            let mut state = self.state.borrow_mut();
+            let Some(review) = state.review.as_mut() else {
+                return;
+            };
+            if index >= review.visible.len() {
+                return;
+            }
+            review.selected = index;
+        }
+        self.load_review_diff();
+        self.sync();
+    }
+
+    fn load_review_diff(&self) {
+        let target = {
+            let state = self.state.borrow();
+            state.review.as_ref().and_then(|review| {
+                review
+                    .selected_file()
+                    .map(|file| (review.base.clone(), review.head.clone(), file.path.clone()))
+            })
+        };
+        let Some((base, head, path)) = target else {
+            return;
+        };
+        let Some(repo) = self.current_repo() else {
+            return;
+        };
+        match git::review_diff(&repo, &base, &head, &path) {
+            Ok(diff) => {
+                let mut state = self.state.borrow_mut();
+                if let Some(review) = state.review.as_mut() {
+                    review.diff = diff;
+                    review.diff_label = path;
+                }
+            }
+            Err(error) => self.report(error, true),
+        }
     }
 
     fn close_nav(&self) {
@@ -1169,6 +1492,7 @@ impl Controller {
                 Err(error) => controller.state.borrow_mut().message(error, true),
             }
             controller.load_stashes(&repo);
+            controller.load_diff();
             controller.sync();
         });
     }
@@ -1261,14 +1585,11 @@ impl Controller {
         {
             let mut state = self.state.borrow_mut();
             state.load_files();
-            state.file_sel = match keep {
-                Some(path) => state
-                    .files
-                    .iter()
-                    .position(|file| file.path == path)
-                    .unwrap_or(0),
-                None => 0,
-            };
+            if let Some(path) = keep {
+                state.select_change_path(&path);
+            } else {
+                state.clamp_change_sel();
+            }
             state.diff.clear();
             state.diff_label.clear();
         }
@@ -1319,29 +1640,34 @@ impl Controller {
             state.load_files();
             if same {
                 let had_file = keep.is_some();
-                let position = keep.and_then(|key| {
+                let found = keep.as_ref().is_some_and(|(path, staged)| {
                     state
                         .files
                         .iter()
-                        .position(|file| (file.path.clone(), file.staged) == key)
+                        .any(|file| file.path == *path && file.staged == *staged)
                 });
-                if had_file && position.is_none() {
+                if had_file && !found {
                     state.diff.clear();
                     state.diff_label.clear();
                 }
-                state.file_sel = position.unwrap_or(0);
+                if let Some((path, staged)) = keep {
+                    state.select_change_entry(&path, Some(staged));
+                } else {
+                    state.clamp_change_sel();
+                }
             } else {
-                state.file_sel = 0;
+                state.clamp_change_sel();
                 state.diff.clear();
                 state.diff_label.clear();
                 state.commits.clear();
                 state.history_sel = 0;
             }
             state.clamp_history_sel();
-            state.loading = selected.is_some();
+            state.loading = state.selected_project().is_some();
         }
+        let has_selection = self.state.borrow().selected_project().is_some();
         self.sync();
-        if selected.is_some() {
+        if has_selection {
             self.schedule_load(true);
             self.schedule_fetch();
         } else {
@@ -1384,24 +1710,6 @@ impl Controller {
             return;
         }
 
-        let confirm = self.state.borrow().confirm;
-        if let Some(confirm) = confirm {
-            if key.matches("y") {
-                self.state.borrow_mut().confirm = None;
-                match confirm {
-                    Confirm::Discard(index) => self.discard(index),
-                    Confirm::DropStash(index) => {
-                        self.drop_stash(index);
-                        self.sync();
-                    }
-                }
-            } else if key.matches("n") || key.matches("esc") {
-                self.state.borrow_mut().confirm = None;
-                self.sync();
-            }
-            return;
-        }
-
         if self.state.borrow().prompt.is_some() {
             if key.matches("esc") {
                 self.close_prompt();
@@ -1419,7 +1727,11 @@ impl Controller {
             return;
         }
         if key.matches("r") {
-            self.scan_async();
+            if self.state.borrow().nav == Nav::Review {
+                self.reload_review();
+            } else {
+                self.scan_async();
+            }
             return;
         }
         if key.matches("/") {
@@ -1472,6 +1784,13 @@ impl Controller {
                     self.run_project_action(git::pull, "pull");
                 } else if key.matches("P") {
                     self.run_project_action(git::push, "push");
+                } else if key.matches("v") {
+                    self.start_review();
+                }
+            }
+            Nav::Review => {
+                if key.matches("esc") {
+                    self.exit_review();
                 }
             }
         }

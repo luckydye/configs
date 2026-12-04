@@ -1,4 +1,5 @@
-use crate::git::{self, Branch, Commit, FileRow, Snapshot, Stash};
+use crate::git::{self, Branch, Commit, FileRow, ReviewFile, Snapshot, Stash};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -6,6 +7,144 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub enum Nav {
     Projects,
     Branches,
+    Review,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub enum HistoryTarget {
+    WorkingTree,
+    Stash(String),
+    Commit(String),
+}
+
+#[derive(Clone)]
+pub enum ChangeNode {
+    Dir {
+        label: String,
+        depth: usize,
+        staged: bool,
+        rows: Vec<usize>,
+    },
+    File {
+        row: usize,
+        name: String,
+        depth: usize,
+    },
+}
+
+#[derive(Default)]
+struct PathTree {
+    files: Vec<usize>,
+    dirs: BTreeMap<String, PathTree>,
+}
+
+impl PathTree {
+    fn insert(&mut self, path: &str, row: usize) {
+        let mut parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+        let Some(name) = parts.pop() else {
+            self.files.push(row);
+            return;
+        };
+        let mut node = self;
+        for part in parts {
+            node = node.dirs.entry(part.to_string()).or_default();
+        }
+        node.files.push(row);
+        let _ = name;
+    }
+}
+
+fn collect_rows(tree: &PathTree, rows: &mut Vec<usize>) {
+    rows.extend(tree.files.iter().copied());
+    for child in tree.dirs.values() {
+        collect_rows(child, rows);
+    }
+}
+
+fn basename(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+fn compact(label: String, node: &PathTree) -> (String, &PathTree) {
+    let mut label = label;
+    let mut node = node;
+    while node.files.is_empty() && node.dirs.len() == 1 {
+        let (next, next_node) = node.dirs.iter().next().expect("one child");
+        label.push('/');
+        label.push_str(next);
+        node = next_node;
+    }
+    (label, node)
+}
+
+fn flatten_tree(tree: &PathTree, depth: usize, files: &[FileRow], nodes: &mut Vec<ChangeNode>) {
+    if tree.files.is_empty() && tree.dirs.len() == 1 {
+        let (name, child) = tree.dirs.iter().next().expect("one child");
+        let (label, node) = compact(name.clone(), child);
+        let mut rows = Vec::new();
+        collect_rows(node, &mut rows);
+        rows.sort_unstable();
+        let staged = rows.iter().all(|row| files[*row].staged);
+        nodes.push(ChangeNode::Dir {
+            label,
+            depth,
+            staged,
+            rows,
+        });
+        flatten_tree(node, depth + 1, files, nodes);
+        return;
+    }
+    for row in tree.files.clone() {
+        nodes.push(ChangeNode::File {
+            row,
+            name: basename(&files[row].path).to_string(),
+            depth,
+        });
+    }
+    for (name, child) in &tree.dirs {
+        let (label, node) = compact(name.clone(), child);
+        let mut rows = Vec::new();
+        collect_rows(node, &mut rows);
+        rows.sort_unstable();
+        let staged = rows.iter().all(|row| files[*row].staged);
+        nodes.push(ChangeNode::Dir {
+            label,
+            depth,
+            staged,
+            rows,
+        });
+        flatten_tree(node, depth + 1, files, nodes);
+    }
+}
+
+pub struct Review {
+    pub base: String,
+    pub head: String,
+    pub files: Vec<ReviewFile>,
+    pub visible: Vec<usize>,
+    pub selected: usize,
+    pub diff: String,
+    pub diff_label: String,
+}
+
+impl Review {
+    pub fn apply_filter(&mut self, filter: &str) {
+        let needle = filter.to_lowercase();
+        self.visible = self
+            .files
+            .iter()
+            .enumerate()
+            .filter(|(_, file)| needle.is_empty() || file.path.to_lowercase().contains(&needle))
+            .map(|(index, _)| index)
+            .collect();
+        self.selected = self.selected.min(self.visible.len().saturating_sub(1));
+    }
+
+    pub fn selected_file(&self) -> Option<&ReviewFile> {
+        self.visible
+            .get(self.selected)
+            .map(|index| &self.files[*index])
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -33,6 +172,9 @@ pub enum PaletteAction {
     Commit,
     Amend,
     ShowBranches,
+    Review,
+    ExitReview,
+    ReloadReview,
     Checkout,
     PopStash(usize),
     ApplyStash(usize),
@@ -56,6 +198,7 @@ pub enum PaletteContext {
     Files,
     Diff,
     History,
+    Review,
 }
 
 /// Rows shown in the combined stashes and commits panel.
@@ -248,6 +391,7 @@ pub struct State {
     pub loading: bool,
     pub pending_launch: Option<PathBuf>,
     pub palette: Option<Palette>,
+    pub review: Option<Review>,
 }
 
 impl State {
@@ -275,6 +419,7 @@ impl State {
             loading: false,
             pending_launch: None,
             palette: None,
+            review: None,
         }
     }
 
@@ -288,24 +433,78 @@ impl State {
         self.visible.get(self.project_sel).copied()
     }
 
+    /// The working tree entry is always first, followed by stashes and commits.
     pub fn history_len(&self) -> usize {
-        (self.stashes.len() + self.commits.len()).min(HISTORY_ROWS)
+        (1 + self.stashes.len() + self.commits.len()).min(HISTORY_ROWS)
     }
 
     pub fn clamp_history_sel(&mut self) {
         self.history_sel = self.history_sel.min(self.history_len().saturating_sub(1));
     }
 
+    pub fn working_tree_selected(&self) -> bool {
+        self.history_sel == 0
+    }
+
+    pub fn history_target(&self) -> Option<HistoryTarget> {
+        match self.history_sel {
+            0 => Some(HistoryTarget::WorkingTree),
+            index => {
+                let index = index - 1;
+                if index < self.stashes.len() {
+                    Some(HistoryTarget::Stash(self.stashes[index].reference.clone()))
+                } else {
+                    self.commits
+                        .get(index - self.stashes.len())
+                        .map(|commit| HistoryTarget::Commit(commit.hash.clone()))
+                }
+            }
+        }
+    }
+
     pub fn selected_stash(&self) -> Option<(usize, &Stash)> {
-        if self.history_sel < self.stashes.len() && self.history_sel < self.history_len() {
-            Some((self.history_sel, &self.stashes[self.history_sel]))
+        let index = self.history_sel.checked_sub(1)?;
+        if index < self.stashes.len() && self.history_sel < self.history_len() {
+            Some((index, &self.stashes[index]))
         } else {
             None
         }
     }
 
+    pub fn selected_commit(&self) -> Option<&Commit> {
+        let index = self
+            .history_sel
+            .checked_sub(1)?
+            .checked_sub(self.stashes.len())?;
+        self.commits.get(index)
+    }
+
+    pub fn history_label(&self) -> String {
+        match self.history_target() {
+            Some(HistoryTarget::WorkingTree) | None => self
+                .selected_file()
+                .map(|file| file.path.clone())
+                .unwrap_or_default(),
+            Some(HistoryTarget::Stash(reference)) => self
+                .stashes
+                .iter()
+                .find(|stash| stash.reference == reference)
+                .map(|stash| format!("{} · {}", stash.reference, stash.message))
+                .unwrap_or(reference),
+            Some(HistoryTarget::Commit(hash)) => self
+                .commits
+                .iter()
+                .find(|commit| commit.hash == hash)
+                .map(|commit| {
+                    let short = commit.hash.get(..7).unwrap_or(&commit.hash);
+                    format!("{short} · {}", commit.subject)
+                })
+                .unwrap_or(hash),
+        }
+    }
+
     pub fn selected_file(&self) -> Option<&FileRow> {
-        self.files.get(self.file_sel)
+        self.change_diff_row().and_then(|row| self.files.get(row))
     }
 
     pub fn apply_filter(&mut self) {
@@ -369,9 +568,51 @@ impl State {
             .selected_project()
             .map(Project::file_rows)
             .unwrap_or_default();
-        self.file_sel = self.file_sel.min(self.files.len().saturating_sub(1));
+        self.clamp_change_sel();
+    }
+
+    pub fn change_nodes(&self) -> Vec<ChangeNode> {
         if self.files.is_empty() {
-            self.file_sel = 0;
+            return Vec::new();
+        }
+        let mut tree = PathTree::default();
+        for (row, file) in self.files.iter().enumerate() {
+            tree.insert(&file.path, row);
+        }
+        let mut nodes = Vec::new();
+        flatten_tree(&tree, 1, &self.files, &mut nodes);
+        nodes
+    }
+
+    pub fn clamp_change_sel(&mut self) {
+        self.file_sel = self
+            .file_sel
+            .min(self.change_nodes().len().saturating_sub(1));
+    }
+
+    pub fn select_change_path(&mut self, path: &str) {
+        self.select_change_entry(path, None);
+    }
+
+    pub fn select_change_entry(&mut self, path: &str, staged: Option<bool>) {
+        let nodes = self.change_nodes();
+        self.file_sel = nodes
+            .iter()
+            .position(|node| {
+                matches!(node, ChangeNode::File { row, .. }
+                    if self.files[*row].path == path
+                        && staged.is_none_or(|staged| self.files[*row].staged == staged))
+            })
+            .unwrap_or(0);
+        self.clamp_change_sel();
+    }
+
+    pub fn change_diff_row(&self) -> Option<usize> {
+        let nodes = self.change_nodes();
+        match nodes.get(self.file_sel) {
+            Some(ChangeNode::File { row, .. }) => Some(*row),
+            Some(ChangeNode::Dir { rows, .. }) => rows.first().copied(),
+            _ => None,
         }
     }
 

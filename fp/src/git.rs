@@ -75,6 +75,12 @@ pub struct Stash {
 }
 
 #[derive(Clone, Debug)]
+pub struct ReviewFile {
+    pub path: String,
+    pub status: char,
+}
+
+#[derive(Clone, Debug)]
 pub struct Commit {
     pub hash: String,
     pub initials: String,
@@ -403,6 +409,44 @@ pub fn diff(repo: &Path, file: &FileRow) -> Result<String, String> {
     }
 }
 
+pub fn commit_diff(repo: &Path, hash: &str) -> Result<String, String> {
+    let output = run(
+        repo,
+        &[
+            "--no-pager",
+            "show",
+            "--no-color",
+            "--format=",
+            "--patch",
+            hash,
+        ],
+    )?;
+    if output.trim().is_empty() {
+        Ok(format!("No changes in {hash}"))
+    } else {
+        Ok(output)
+    }
+}
+
+pub fn stash_diff(repo: &Path, reference: &str) -> Result<String, String> {
+    let output = run(
+        repo,
+        &[
+            "--no-pager",
+            "stash",
+            "show",
+            "--no-color",
+            "--patch",
+            reference,
+        ],
+    )?;
+    if output.trim().is_empty() {
+        Ok(format!("No changes in {reference}"))
+    } else {
+        Ok(output)
+    }
+}
+
 fn untracked_diff(repo: &Path, path: &str) -> Result<String, String> {
     let bytes = fs::read(repo.join(path)).map_err(|error| format!("read {path}: {error}"))?;
     if bytes.iter().take(8192).any(|byte| *byte == 0) {
@@ -423,6 +467,19 @@ fn untracked_diff(repo: &Path, path: &str) -> Result<String, String> {
 }
 
 /// Toggles the given side of a file between staged and unstaged.
+pub fn stage_paths(repo: &Path, paths: &[String], stage: bool) -> Result<(), String> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let mut args: Vec<&str> = if stage {
+        vec!["add", "--"]
+    } else {
+        vec!["restore", "--staged", "--"]
+    };
+    args.extend(paths.iter().map(String::as_str));
+    run(repo, &args).map(|_| ())
+}
+
 pub fn toggle_stage(repo: &Path, file: &FileRow) -> Result<(), String> {
     if file.staged {
         run(repo, &["restore", "--staged", "--", &file.path]).map(|_| ())
@@ -507,6 +564,64 @@ pub fn push(repo: &Path) -> Result<String, String> {
     } else {
         first_line(&output)
     })
+}
+
+/// The branch a pull request would target: origin/HEAD, then main, develop, master.
+pub fn default_branch(repo: &Path) -> Option<String> {
+    if let Ok(output) = run(
+        repo,
+        &[
+            "symbolic-ref",
+            "--quiet",
+            "--short",
+            "refs/remotes/origin/HEAD",
+        ],
+    ) {
+        let branch = output.trim();
+        if !branch.is_empty() {
+            return Some(branch.to_string());
+        }
+    }
+    ["main", "develop", "master"]
+        .into_iter()
+        .find(|name| run(repo, &["rev-parse", "--verify", "--quiet", name]).is_ok())
+        .map(str::to_string)
+}
+
+pub fn review_files(repo: &Path, base: &str, head: &str) -> Result<Vec<ReviewFile>, String> {
+    let range = format!("{base}...{head}");
+    let output = run(
+        repo,
+        &["diff", "--name-status", "-z", "--no-renames", &range],
+    )?;
+    let mut fields = output.split('\0');
+    let mut files = Vec::new();
+    while let Some(status) = fields.next() {
+        if status.is_empty() {
+            continue;
+        }
+        let Some(path) = fields.next() else {
+            break;
+        };
+        files.push(ReviewFile {
+            path: path.to_string(),
+            status: status.chars().next().unwrap_or('?'),
+        });
+    }
+    Ok(files)
+}
+
+pub fn review_diff(repo: &Path, base: &str, head: &str, path: &str) -> Result<String, String> {
+    let range = format!("{base}...{head}");
+    let output = run(
+        repo,
+        &["--no-pager", "diff", "--no-color", &range, "--", path],
+    )?;
+    if output.trim().is_empty() {
+        Ok(format!("No changes for {path}"))
+    } else {
+        Ok(output)
+    }
 }
 
 pub fn branches(repo: &Path) -> Result<Vec<Branch>, String> {

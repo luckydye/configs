@@ -66,6 +66,7 @@ pub struct Ui {
     pub filter_row: View,
     pub projects: Table,
     pub branches: Table,
+    pub review: Table,
     pub files: Table,
     pub commits_view: View,
     pub commit_lines: Vec<Text>,
@@ -74,10 +75,13 @@ pub struct Ui {
     pub diff: Diff,
     pub projects_label: Text,
     pub files_label: Text,
+    pub files_gap: Text,
     pub diff_label: Text,
     pub header: Text,
     pub message: Text,
     pub hint: Text,
+    pub confirm_overlay: View,
+    pub confirm_text: Text,
     pub commit: Input,
     pub commit_row: View,
     pub scrim: Custom<Scrim>,
@@ -131,11 +135,18 @@ pub fn build(app: &App) -> Ui {
         ])
         .show_header(false)
         .grow(1.0);
+    let review = Table::new(app)
+        .set_columns([
+            Column::new("").width(ColumnWidth::Cells(3)),
+            Column::new("file"),
+        ])
+        .show_header(false)
+        .grow(1.0);
     let filter_row = View::new(app)
         .column()
         .child(&filter)
         .child(&Text::new(app, "").height(1));
-    let commits_label = Text::new(app, "Commits").fg(theme.muted).height(1);
+    let commits_label = Text::new(app, "History").fg(theme.muted).height(1);
     let commits_view = View::new(app).column();
     let mut commit_lines = Vec::new();
     for _ in 0..HISTORY_ROWS {
@@ -160,18 +171,20 @@ pub fn build(app: &App) -> Ui {
         .child(&filter_row)
         .child(&projects)
         .child(&branches)
+        .child(&review)
         .child(&commits_row);
     branches.visible(false);
+    review.visible(false);
 
     let files_label = Text::new(app, "Changes").fg(theme.muted).height(1);
     let files = Table::new(app)
         .set_columns([
-            Column::new("state").width(ColumnWidth::Cells(12)),
+            Column::new("state").width(ColumnWidth::Cells(3)),
             Column::new("file"),
         ])
         .show_header(false)
         .height(1);
-    let gap = Text::new(app, "").height(1);
+    let files_gap = Text::new(app, "").height(1);
     let diff_label = Text::new(app, "Diff").fg(theme.muted).height(1);
     let diff = Diff::new(app)
         .line_numbers(false)
@@ -183,7 +196,7 @@ pub fn build(app: &App) -> Ui {
         .grow(1.0)
         .child(&files_label)
         .child(&files)
-        .child(&gap)
+        .child(&files_gap)
         .child(&diff_label)
         .child(&diff);
 
@@ -240,11 +253,36 @@ pub fn build(app: &App) -> Ui {
         .visible(false);
     root.add(&palette);
 
+    let confirm_text = Text::new(app, "")
+        .fg(theme.foreground)
+        .wrap(WrapMode::Word)
+        .align(Alignment::Center);
+    let confirm_hint = Text::new(app, "enter confirm · esc cancel")
+        .fg(theme.muted)
+        .align(Alignment::Center);
+    let confirm_box = View::new(app)
+        .column()
+        .bg(Color::DEFAULT_BACKGROUND)
+        .padding(2)
+        .gap(1)
+        .width(Length::Percent(60.0))
+        .child(&confirm_text)
+        .child(&confirm_hint);
+    let confirm_overlay = View::new(app)
+        .absolute()
+        .position(Edge::All, 0)
+        .justify(Justify::Center)
+        .align_items(Align::Center)
+        .child(&confirm_box)
+        .visible(false);
+    root.add(&confirm_overlay);
+
     Ui {
         filter,
         filter_row,
         projects,
         branches,
+        review,
         files,
         commits_view,
         commit_lines,
@@ -253,10 +291,13 @@ pub fn build(app: &App) -> Ui {
         diff,
         projects_label,
         files_label,
+        files_gap,
         diff_label,
         header,
         message,
         hint,
+        confirm_overlay,
+        confirm_text,
         commit,
         commit_row,
         scrim,
@@ -289,18 +330,26 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
     let theme = app.theme();
     let focused = app.focused();
 
+    let reviewing = state.nav == Nav::Review;
     ui.projects.visible(state.nav == Nav::Projects);
     ui.branches.visible(state.nav == Nav::Branches);
-    ui.filter_row.visible(state.nav == Nav::Projects);
+    ui.review.visible(reviewing);
+    ui.filter_row
+        .visible(state.nav == Nav::Projects || reviewing);
     ui.projects.focusable(false);
+    ui.review.focusable(false);
+    ui.files_label.visible(!reviewing);
+    ui.files.visible(!reviewing);
+    ui.files_gap.visible(!reviewing);
 
     let nav_label = match state.nav {
         Nav::Projects => "Projects",
         Nav::Branches => "Branches",
+        Nav::Review => "Review",
     };
     ui.projects_label.set_text(nav_label);
     let nav_focused = match state.nav {
-        Nav::Projects => focused
+        Nav::Projects | Nav::Review => focused
             .as_ref()
             .is_some_and(|focused| focused.is(&ui.filter)),
         Nav::Branches => focused
@@ -389,8 +438,10 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
     ui.projects.select((project_count > 0).then_some(display));
 
     let stash_count = state.stashes.len();
-    let total = (stash_count + state.commits.len()).min(ui.commit_lines.len());
-    let show_commits = state.nav == Nav::Projects && (state.loading || total > 0);
+    let total = state.history_len();
+    let show_commits = state.nav == Nav::Projects
+        && state.selected_project().is_some()
+        && (state.loading || total > 0);
     ui.commits_row.visible(show_commits);
     ui.commits_view.focusable(show_commits);
     let history_focused = focused
@@ -401,20 +452,43 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
     } else {
         theme.muted
     });
-    let loading = state.loading && total == 0;
+    let loading = state.loading && state.commits.is_empty() && state.stashes.is_empty();
     let selected = state.history_sel.min(total.saturating_sub(1));
     let current_branch = state
         .selected_project()
         .map(|project| project.branch().to_string())
         .unwrap_or_default();
     for (index, line) in ui.commit_lines.iter().enumerate() {
-        if index == 0 && loading {
+        if loading && index == 1 {
             line.set_text("loading…".fg(theme.muted)).visible(true);
             continue;
         }
-        let is_selected = total > 0 && index == selected;
-        if index < stash_count {
-            let stash = &state.stashes[index];
+        if index >= total {
+            line.visible(false);
+            continue;
+        }
+        let is_selected = index == selected;
+        if index == 0 {
+            if is_selected {
+                line.set_text(
+                    format!("{:<80}", "Working tree")
+                        .fg(theme.highlight_fg)
+                        .bg(theme.highlight_bg),
+                )
+                .visible(true);
+            } else {
+                let bullet = if state.files.is_empty() {
+                    "✓ ".fg(theme.success)
+                } else {
+                    "● ".fg(theme.warning)
+                };
+                line.set_text(vec![bullet, "Working tree".fg(theme.foreground)])
+                    .visible(true);
+            }
+            continue;
+        }
+        if index <= stash_count {
+            let stash = &state.stashes[index - 1];
             if is_selected {
                 let plain = format!("{:<12}{}", stash.reference, stash.message);
                 line.set_text(
@@ -433,8 +507,8 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
             }
             continue;
         }
-        match state.commits.get(index - stash_count) {
-            Some(commit) if index < total => {
+        match state.commits.get(index - 1 - stash_count) {
+            Some(commit) => {
                 if is_selected {
                     let plain = format!(
                         "{:<8} {:<3}{}",
@@ -459,24 +533,47 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
                     .visible(true);
                 }
             }
-            _ => {
+            None => {
                 line.visible(false);
             }
         }
     }
-    let rows = if loading { 1 } else { total.max(1) };
+    let rows = total + usize::from(loading);
     ui.commits_view.height(Length::Cells(rows as f32));
 
-    let file_rows: Vec<[String; 2]> = state
-        .files
+    let change_nodes = state.change_nodes();
+    let file_rows: Vec<[String; 2]> = change_nodes
         .iter()
-        .map(|file| [file.badge(), file.display_path()])
+        .map(|node| match node {
+            crate::state::ChangeNode::Dir {
+                label,
+                depth,
+                staged,
+                ..
+            } => [
+                if *staged {
+                    "●".to_string()
+                } else {
+                    String::new()
+                },
+                format!("{}{}/", "  ".repeat(*depth), label),
+            ],
+            crate::state::ChangeNode::File { row, name, depth } => {
+                let file = &state.files[*row];
+                [
+                    format!("{}{}", if file.staged { "●" } else { " " }, file.status),
+                    format!("{}{}", "  ".repeat(*depth), name),
+                ]
+            }
+        })
         .collect();
-    let file_count = file_rows.len();
+    let change_count = file_rows.len();
     ui.files.set_rows(file_rows);
-    ui.files.select((file_count > 0).then_some(state.file_sel));
     ui.files
-        .height(Length::Cells(file_count.clamp(1, 12) as f32));
+        .select((change_count > 0).then_some(state.file_sel));
+    ui.files
+        .height(Length::Cells(change_count.clamp(1, 12) as f32));
+    let file_count = state.files.len();
 
     let branch_rows: Vec<[String; 3]> = state
         .branches
@@ -498,10 +595,45 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
     ui.branches
         .select((branch_count > 0).then_some(state.branch_sel));
 
-    if ui.diff.diff() != state.diff {
-        ui.diff.set_diff(&state.diff);
+    let review_rows: Vec<[String; 2]> = state
+        .review
+        .as_ref()
+        .map(|review| {
+            review
+                .visible
+                .iter()
+                .map(|index| {
+                    let file = &review.files[*index];
+                    [file.status.to_string(), file.path.clone()]
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let review_count = review_rows.len();
+    ui.review.set_rows(review_rows);
+    ui.review.select(
+        (review_count > 0).then_some(
+            state
+                .review
+                .as_ref()
+                .map(|review| review.selected)
+                .unwrap_or(0),
+        ),
+    );
+
+    let (diff_text, diff_label) = if reviewing {
+        state
+            .review
+            .as_ref()
+            .map(|review| (review.diff.as_str(), review.diff_label.as_str()))
+            .unwrap_or(("", ""))
+    } else {
+        (state.diff.as_str(), state.diff_label.as_str())
+    };
+    if ui.diff.diff() != diff_text {
+        ui.diff.set_diff(diff_text);
         ui.diff
-            .filetype(opentui::syntax::filetype_for_path(&state.diff_label));
+            .filetype(opentui::syntax::filetype_for_path(diff_label));
     }
 
     let files_focused = focused
@@ -512,22 +644,24 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
         focused.is(&left) || focused.is(&right)
     });
 
-    let changes_label = match state.selected_project() {
-        Some(project) if file_count == 0 => format!("Changes · {} · clean", project.label),
-        Some(project) => format!("Changes · {}", project.label),
-        None => "Changes".to_string(),
-    };
-    ui.files_label.set_text(changes_label);
-    ui.files_label.fg(if files_focused {
-        theme.accent
-    } else {
-        theme.muted
-    });
+    if !reviewing {
+        let changes_label = match state.selected_project() {
+            Some(project) if file_count == 0 => format!("Changes · {} · clean", project.label),
+            Some(project) => format!("Changes · {}", project.label),
+            None => "Changes".to_string(),
+        };
+        ui.files_label.set_text(changes_label);
+        ui.files_label.fg(if files_focused {
+            theme.accent
+        } else {
+            theme.muted
+        });
+    }
 
-    let diff_title = if state.diff_label.is_empty() {
+    let diff_title = if diff_label.is_empty() {
         "Diff".to_string()
     } else {
-        format!("Diff · {}", state.diff_label)
+        format!("Diff · {diff_label}")
     };
     ui.diff_label.set_text(diff_title);
     ui.diff_label.fg(if diff_focused {
@@ -536,33 +670,51 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
         theme.muted
     });
 
-    let header: Vec<Span> = match state.selected_project() {
-        Some(project) => {
-            let mut spans: Vec<Span> = Vec::new();
-            let dirty = project.change_count() > 0 || project.error.is_some();
-            spans.push(if dirty {
-                "● ".fg(theme.warning)
-            } else {
-                "✓ ".fg(theme.success)
-            });
-            spans.push(project.label.clone().fg(theme.foreground));
-            spans.push(" → ".fg(theme.muted));
-            spans.push(project.branch().to_string().fg(theme.accent));
-            let sync = project.sync();
-            if !sync.is_empty() {
-                spans.push(format!(" {sync}").fg(theme.muted));
+    let header: Vec<Span> = if let Some(review) = &state.review {
+        let project = state
+            .selected_project()
+            .map(|project| project.label.clone())
+            .unwrap_or_default();
+        vec![
+            format!("{project} ").fg(theme.foreground),
+            "review ".fg(theme.muted),
+            format!("{}...{}", review.base, review.head).fg(theme.accent),
+            format!(
+                " · {} file{}",
+                review.files.len(),
+                if review.files.len() == 1 { "" } else { "s" }
+            )
+            .fg(theme.muted),
+        ]
+    } else {
+        match state.selected_project() {
+            Some(project) => {
+                let mut spans: Vec<Span> = Vec::new();
+                let dirty = project.change_count() > 0 || project.error.is_some();
+                spans.push(if dirty {
+                    "● ".fg(theme.warning)
+                } else {
+                    "✓ ".fg(theme.success)
+                });
+                spans.push(project.label.clone().fg(theme.foreground));
+                spans.push(" → ".fg(theme.muted));
+                spans.push(project.branch().to_string().fg(theme.accent));
+                let sync = project.sync();
+                if !sync.is_empty() {
+                    spans.push(format!(" {sync}").fg(theme.muted));
+                }
+                let changes = project.change_count();
+                if changes > 0 {
+                    spans.push(
+                        format!("  {changes} change{}", if changes == 1 { "" } else { "s" })
+                            .fg(theme.muted),
+                    );
+                }
+                spans
             }
-            let changes = project.change_count();
-            if changes > 0 {
-                spans.push(
-                    format!("  {changes} change{}", if changes == 1 { "" } else { "s" })
-                        .fg(theme.muted),
-                );
-            }
-            spans
+            None if state.scanning => vec!["scanning…".fg(theme.muted)],
+            None => vec!["no projects".fg(theme.muted)],
         }
-        None if state.scanning => vec!["scanning…".fg(theme.muted)],
-        None => vec!["no projects".fg(theme.muted)],
     };
     ui.header.set_text(header);
 
@@ -587,8 +739,31 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
     ui.palette
         .width(Length::Cells(palette_width as f32))
         .position(Edge::Left, Length::Cells(palette_left as f32));
-    ui.scrim.visible(state.palette.is_some());
+    ui.scrim
+        .visible(state.palette.is_some() || state.confirm.is_some());
     ui.palette.visible(state.palette.is_some());
+    ui.confirm_overlay.visible(state.confirm.is_some());
+    if let Some(confirm) = state.confirm {
+        let question = match confirm {
+            Confirm::Discard(index) => {
+                let path = state
+                    .files
+                    .get(index)
+                    .map(|file| file.path.as_str())
+                    .unwrap_or("this file");
+                format!("Discard all changes in {path}?")
+            }
+            Confirm::DropStash(index) => {
+                let reference = state
+                    .stashes
+                    .get(index)
+                    .map(|stash| stash.reference.as_str())
+                    .unwrap_or("this stash");
+                format!("Drop {reference}?")
+            }
+        };
+        ui.confirm_text.set_text(question);
+    }
     if let Some(palette) = &state.palette {
         let context = match palette.context {
             crate::state::PaletteContext::Projects => "project",
@@ -596,6 +771,7 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
             crate::state::PaletteContext::Files => "changes",
             crate::state::PaletteContext::Diff => "diff",
             crate::state::PaletteContext::History => "history",
+            crate::state::PaletteContext::Review => "review",
         };
         ui.palette_label.set_text(format!("Actions · {context}"));
         let rows: Vec<String> = palette
@@ -619,30 +795,13 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
         .is_some_and(|focused| focused.is(&ui.filter));
     let hint = if state.palette.is_some() {
         " type to filter · ↑/↓ move · enter run · esc close".to_string()
+    } else if reviewing {
+        " type to filter files · ↑/↓ move · tab diff · esc back · ctrl-k actions".to_string()
     } else if filter_focused {
-        " type to filter · ↑/↓ move · ctrl-f/p fetch/pull · shift-p push · ctrl-k actions · esc clear"
+        " type to filter · ↑/↓ move · ctrl-o branches · ctrl-f/p fetch/pull · ctrl-k actions · esc clear"
             .to_string()
     } else if history_focused && state.confirm.is_none() && state.prompt.is_none() {
         " j/k move · ctrl-k actions · esc back".to_string()
-    } else if let Some(confirm) = state.confirm {
-        match confirm {
-            Confirm::Discard(index) => {
-                let path = state
-                    .files
-                    .get(index)
-                    .map(|file| file.path.as_str())
-                    .unwrap_or("this file");
-                format!(" discard all changes in {path}?  y/n")
-            }
-            Confirm::DropStash(index) => {
-                let reference = state
-                    .stashes
-                    .get(index)
-                    .map(|stash| stash.reference.as_str())
-                    .unwrap_or("this stash");
-                format!(" drop {reference}?  y/n")
-            }
-        }
     } else if let Some(prompt) = state.prompt {
         match prompt {
             Prompt::Commit { amend: true } => {
@@ -656,7 +815,13 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
                 " j/k move · space stage · d discard · c commit · : actions · b branch · S stash · / filter · enter open · r reload · q quit"
                     .to_string()
             }
-            Nav::Branches => " j/k move · enter checkout · f/p/P fetch/pull/push · b/esc back".to_string(),
+            Nav::Branches => {
+                " j/k move · enter checkout · v review · f/p/P fetch/pull/push · b/esc back"
+                    .to_string()
+            }
+            Nav::Review => {
+                " type to filter files · ↑/↓ move · tab diff · esc back · ctrl-k actions".to_string()
+            }
         }
     };
     ui.hint.set_text(hint);

@@ -18,20 +18,25 @@ This downloads the pinned OpenTUI native archive into `~/.cache/fp` and builds `
  fp  ● configs → main 2 changes                    <git status message>
 
  Projects                      Changes · configs
- / filter                          M modified   src/main.rs
-                                   ? untracked  notes.txt
- configs       main   ↑1   ●3
- taskfiles     main                Diff · src/main.rs
+ / filter                          src/
+ configs       main   ↑1   ●3    M    main.rs
+ taskfiles     main               ?  notes.txt
  ...                               ...
-                                   Commits
+
+                                   Diff · src/main.rs
+
+                                   History
+                                   ● Working tree
                                    a1b2c3d TH recent work
 ```
 
-The filter is the single focus stop for the project list. It starts focused, typing filters, and ↑/↓ move the list without leaving it. The list itself never takes focus; `tab` goes straight to the changes panel.
+The filter is the single focus stop for the project list. It starts focused, typing filters, and ↑/↓ move the list without leaving it. The list itself never takes focus; `tab` goes to the history list, then the changes panel. Clicking a project (or a review file) returns focus to the filter; clicking another panel focuses it.
 
 Section labels turn blue when their panel has focus.
 
-Projects are ordered by the newest commit on any local branch. A rule separates projects active in the last 14 days from older ones. `Commits` shows the last twenty commits on the current branch: the hash is colored by the branch that contains the commit, followed by the author's initials and the subject.
+Projects are ordered by the newest commit on any local branch. A rule separates projects active in the last 14 days from older ones. `History` starts with the working tree, then stashes, then the last twenty commits on the current branch: the hash is colored by the branch that contains the commit, followed by the author's initials and the subject. Selecting a commit or stash previews its diff on the right; selecting `Working tree` shows the selected file's working diff again.
+
+Changes are shown as a compacted path tree (`src/deep/inner` collapses into one row). There are no separate Staged and Unstaged sections: a filled dot before the status marks a staged file or directory. Directories can be staged or unstaged as a whole, and only the basename is shown under its directory.
 
 Selection never blocks the UI: the list and files come from the cached snapshot immediately, then the project's status, commits, and the selected file's diff refresh in the background after a short debounce. A project left selected for two seconds gets a background `git fetch`; ahead/behind and the project list update when it finishes.
 
@@ -47,30 +52,33 @@ With the filter focused (the starting state):
 | `esc` | clear the filter |
 | `ctrl-f` / `ctrl-p` | fetch / pull the selected project |
 | `shift-p` | push the selected project |
+| `ctrl-o` | open the branches panel |
 | `ctrl-k` | command palette for the current panel |
-| `tab` | focus the commits/stashes list (again for changes) |
+| `tab` | focus the history list (again for changes) |
 | `ctrl-c` | quit |
 
-With the commits/stashes list focused:
+With the history list focused:
 
 | Key | Action |
 | --- | --- |
-| `j` / `k`, `↑` / `↓` | move through stashes and commits |
+| `j` / `k`, `↑` / `↓` | move through the working tree, stashes, and commits |
 | `ctrl-k` | actions for the selected stash (pop, apply, drop) |
 | `esc` | back to the filter |
 | `tab` | focus the changes panel |
 
-Clicking a stash or commit row also selects it.
+Clicking a working tree, stash, or commit row also selects it and previews its diff.
+
+Destructive actions ask in a centered prompt: `enter` confirms, `esc` cancels. There are no `y`/`n` confirmations.
 
 With the changes or diff panel focused:
 
 | Key | Action |
 | --- | --- |
 | `j` / `k` | move in the focused list |
-| `space` | stage or unstage the selected file |
+| `space` | stage or unstage the selected file, or the selected directory |
 | `d` | discard the selected file (asks first) |
 | `c` / `C` | commit / amend with a typed message |
-| `b` | branch panel; enter checks out |
+| `b` | branch panel; enter checks out, `v` reviews the branch |
 | `S` | stash everything, including untracked files |
 | `f` / `p` / `P` | fetch / pull / push |
 | `:` | command palette |
@@ -78,9 +86,15 @@ With the changes or diff panel focused:
 | `r` | rescan all projects |
 | `q` | quit |
 
-Stashes are listed at the top of the Commits panel and are selectable: focus the list with `tab`, move with `j`/`k`, and use `ctrl-k` for the selected stash's actions. The palette only shows stash actions for that selection, not every stash.
+The working tree is the first entry in the History panel, followed by stashes and commits. Select an entry to preview its diff on the right, or go back to `Working tree` to see the selected file's diff. Stashes are selectable: focus the list with `tab`, move with `j`/`k`, and use `ctrl-k` for the selected stash's actions. The palette only shows stash actions for that selection, not every stash.
 
-The palette lists only actions for the focused panel and the current selection, for example `stage notes.txt`, `checkout feature`, or `pop stash@{0}`. Type to filter it, ↑/↓ to move, enter to run, esc to close.
+The palette lists only actions for the focused panel and the current selection, for example `stage notes.txt`, `stage src/`, `checkout feature`, or `pop stash@{0}`. Type to filter it, ↑/↓ to move, enter to run, esc to close.
+
+## Reviewing a PR
+
+From the filter, press `ctrl-o` to open the branches panel, select a feature branch, and press `v`. fp compares it against the default branch (`origin/HEAD`, otherwise `main`, `develop`, or `master`) and switches to a read-only review view: changed files on the left, the full diff on the right.
+
+Type to filter files, ↑/↓ to move, `tab` to focus the diff, and `esc` to go back to the branches panel. `ctrl-k` offers reload review and exit review.
 
 Commits (signing, hooks) and a few other actions release the terminal while they run and then redraw. Fetch, pull, and push run in the background: the TUI stays on screen, shows the progress message, and updates the project when they finish.
 

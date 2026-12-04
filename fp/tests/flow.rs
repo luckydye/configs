@@ -1,5 +1,6 @@
 use fp::controller::Controller;
 use fp::state::Nav;
+use opentui::prelude::{MouseButton, MouseEventKind};
 use opentui::testing::TestApp;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -91,7 +92,7 @@ fn review_shows_projects_files_and_diff() {
     assert!(screen.contains("notes.txt"), "{screen}");
     assert!(screen.contains("fresh.txt"), "{screen}");
     assert!(screen.contains("two"), "diff is not on screen:\n{screen}");
-    assert!(screen.contains("Commits"), "{screen}");
+    assert!(screen.contains("History"), "{screen}");
     assert!(screen.contains("init"), "{screen}");
 }
 
@@ -159,14 +160,17 @@ fn discard_asks_before_touching_the_worktree() {
     app.press("tab");
     app.press("tab");
     app.press("d");
-    app.press("n");
+    let screen = app.render().text();
+    assert!(screen.contains("Discard all changes"), "{screen}");
+    assert!(screen.contains("enter confirm"), "{screen}");
+    app.press("esc");
     assert_eq!(
         fs::read_to_string(repo.join("notes.txt")).expect("read notes"),
         "one\ntwo\n"
     );
 
     app.press("d");
-    app.press("y");
+    app.press("enter");
     assert_eq!(
         fs::read_to_string(repo.join("notes.txt")).expect("read notes"),
         "one\n"
@@ -184,6 +188,7 @@ fn stash_all_then_pop() {
     assert!(git(&repo, &["stash", "list"]).contains("stash@{0}"));
     assert!(app.render().text().contains("stash@{0}"));
 
+    app.press("down");
     app.press(":");
     app.type_text("pop");
     app.press("enter");
@@ -474,10 +479,16 @@ fn history_selects_stashes_and_commits() {
     {
         let state = controller.state();
         let state = state.borrow();
-        assert!(state.history_len() >= 2);
-        assert!(state.selected_stash().is_some());
+        assert!(state.history_len() >= 3);
+        assert!(state.working_tree_selected());
+        assert!(state.selected_stash().is_none());
     }
 
+    app.press("down");
+    assert!(controller.state().borrow().selected_stash().is_some());
+    let screen = app.render().text();
+    assert!(screen.contains("Diff · stash@{0} ·"), "{screen}");
+    assert!(screen.contains("two"), "{screen}");
     app.press("down");
     assert!(controller.state().borrow().selected_stash().is_none());
     app.press("up");
@@ -529,12 +540,168 @@ fn clicking_history_rows_selects_them() {
         .position(|line| line.contains("init"))
         .expect("commit row") as u16;
 
-    app.click(40, stash_y);
+    app.mouse(MouseEventKind::Down(MouseButton::Left), 40, stash_y);
     assert!(controller.state().borrow().selected_stash().is_some());
+    app.mouse(MouseEventKind::Up(MouseButton::Left), 40, stash_y);
+    let screen = app.render().text();
+    assert!(screen.contains("Diff · stash@{0} ·"), "{screen}");
 
     app.click(40, commit_y);
     assert!(controller.state().borrow().selected_stash().is_none());
+    let screen = app.render().text();
+    assert!(
+        screen.contains("Diff · ") && screen.contains(" · init"),
+        "{screen}"
+    );
 
     app.click(40, stash_y);
     assert!(controller.state().borrow().selected_stash().is_some());
+}
+
+#[test]
+fn review_branch_shows_the_pr_diff() {
+    let root = TempRoot::new("review");
+    let repo = repo(root.path(), "alpha");
+    let base = git(&repo, &["rev-parse", "--abbrev-ref", "HEAD"])
+        .trim()
+        .to_string();
+    git(&repo, &["checkout", "-qb", "feature"]);
+    fs::write(repo.join("notes.txt"), "one\nfeature line\n").expect("write notes");
+    fs::write(repo.join("new.txt"), "new\n").expect("write new");
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "feature work"]);
+    git(&repo, &["checkout", "-q", &base]);
+
+    let (app, controller) = app_for(root.path());
+    app.press("ctrl+o");
+
+    let (current, feature) = {
+        let state = controller.state();
+        let state = state.borrow();
+        (
+            state
+                .branches
+                .iter()
+                .position(|branch| branch.current)
+                .expect("current"),
+            state
+                .branches
+                .iter()
+                .position(|branch| branch.name == "feature")
+                .expect("feature"),
+        )
+    };
+    let key = if feature < current { "k" } else { "j" };
+    for _ in 0..current.abs_diff(feature) {
+        app.press(key);
+    }
+    app.press("v");
+
+    assert!(matches!(controller.state().borrow().nav, Nav::Review));
+    let screen = app.render().text();
+    assert!(screen.contains("review"), "{screen}");
+    assert!(screen.contains(&format!("{base}...feature")), "{screen}");
+    assert!(
+        screen.contains("new.txt") || screen.contains("notes.txt"),
+        "{screen}"
+    );
+    {
+        let state = controller.state();
+        let state = state.borrow();
+        let review = state.review.as_ref().expect("review");
+        assert!(
+            review.diff.contains("+new") || review.diff.contains("feature line"),
+            "{}",
+            review.diff
+        );
+    }
+
+    app.press("esc");
+    assert!(matches!(controller.state().borrow().nav, Nav::Branches));
+}
+
+#[test]
+fn clicking_a_project_focuses_the_filter() {
+    let root = TempRoot::new("project-click");
+    repo(root.path(), "alpha");
+    repo(root.path(), "beta");
+    let (app, controller) = app_for(root.path());
+
+    app.press("tab");
+    let screen = app.render().text();
+    let y = screen
+        .lines()
+        .position(|line| line.contains("beta") && line.contains("main"))
+        .expect("beta row") as u16;
+    app.click(3, y);
+    app.type_text("a");
+    assert_eq!(controller.state().borrow().filter, "a");
+}
+
+#[test]
+fn ctrl_o_opens_branches_from_the_filter() {
+    let root = TempRoot::new("branches-shortcut");
+    repo(root.path(), "alpha");
+    let (app, controller) = app_for(root.path());
+
+    app.press("ctrl+o");
+    assert!(matches!(controller.state().borrow().nav, Nav::Branches));
+    assert!(app.render().text().contains("Branches"));
+}
+
+#[test]
+fn changes_are_a_compacted_tree_and_stage_by_directory() {
+    let root = TempRoot::new("tree");
+    let repo = repo(root.path(), "alpha");
+    fs::create_dir_all(repo.join("src/deep/inner")).expect("src dirs");
+    fs::create_dir_all(repo.join("docs")).expect("docs dir");
+    fs::write(repo.join("src/deep/inner/b.rs"), "one\n").expect("write b");
+    fs::write(repo.join("docs/readme.md"), "doc\n").expect("write readme");
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "init"]);
+    fs::write(repo.join("src/deep/inner/b.rs"), "one\ntwo\n").expect("modify b");
+    fs::write(repo.join("docs/readme.md"), "doc\nmore\n").expect("modify readme");
+
+    let (app, _controller) = app_for(root.path());
+    let screen = app.render().text();
+    assert!(screen.contains("src/deep/inner"), "{screen}");
+    assert!(!screen.contains("Staged"), "{screen}");
+
+    app.press("tab");
+    app.press("tab");
+    app.press("space");
+    let staged = git(&repo, &["diff", "--cached", "--name-only"]);
+    assert!(staged.contains("docs/readme.md"), "{staged}");
+    assert!(!staged.contains("b.rs"), "{staged}");
+    let screen = app.render().text();
+    assert!(screen.contains("●M"), "{screen}");
+}
+
+#[test]
+fn history_shows_commit_diff_when_not_on_the_working_tree() {
+    let root = TempRoot::new("history-diff");
+    let repo = modified(root.path());
+    let (app, _controller) = app_for(root.path());
+    let head = git(&repo, &["rev-parse", "--short=7", "HEAD"])
+        .trim()
+        .to_string();
+
+    let screen = app.render().text();
+    assert!(screen.contains("Working tree"), "{screen}");
+    assert!(screen.contains("two"), "{screen}");
+
+    app.press("tab");
+    app.press("down");
+    let screen = app.render().text();
+    assert!(
+        screen.contains(&format!("Diff · {head} · init")),
+        "{screen}"
+    );
+    assert!(!screen.contains("two"), "{screen}");
+    assert!(screen.contains("one"), "{screen}");
+
+    app.press("up");
+    let screen = app.render().text();
+    assert!(screen.contains("Diff · notes.txt"), "{screen}");
+    assert!(screen.contains("two"), "{screen}");
 }
