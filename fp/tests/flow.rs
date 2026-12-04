@@ -91,7 +91,7 @@ fn review_shows_projects_files_and_diff() {
     assert!(screen.contains("notes.txt"), "{screen}");
     assert!(screen.contains("fresh.txt"), "{screen}");
     assert!(screen.contains("two"), "diff is not on screen:\n{screen}");
-    assert!(screen.contains("[4] Commits"), "{screen}");
+    assert!(screen.contains("Commits"), "{screen}");
     assert!(screen.contains("init"), "{screen}");
 }
 

@@ -17,13 +17,13 @@ This downloads the pinned OpenTUI native archive into `~/.cache/fp` and builds `
 ```
  fp  ● configs → main 2 changes                    <git status message>
 
- [1] Projects                      [2] Changes · configs
+ Projects                      Changes · configs
  / filter                          M modified   src/main.rs
                                    ? untracked  notes.txt
  configs       main   ↑1   ●3
- taskfiles     main                [3] Diff · src/main.rs
+ taskfiles     main                Diff · src/main.rs
  ...                               ...
-                                   [4] Commits
+                                   Commits
                                    a1b2c3d TH recent work
 ```
 
@@ -31,7 +31,7 @@ The filter is the single focus stop for the project list. It starts focused, typ
 
 Section labels turn blue when their panel has focus.
 
-Projects are ordered by the newest commit on any local branch. A rule separates projects active in the last 14 days from older ones. `[4] Commits` shows the last twenty commits on the current branch: the hash is colored by the branch that contains the commit, followed by the author's initials and the subject.
+Projects are ordered by the newest commit on any local branch. A rule separates projects active in the last 14 days from older ones. `Commits` shows the last twenty commits on the current branch: the hash is colored by the branch that contains the commit, followed by the author's initials and the subject.
 
 Selection never blocks the UI: the list and files come from the cached snapshot immediately, then the project's status, commits, and the selected file's diff refresh in the background after a short debounce. A project left selected for two seconds gets a background `git fetch`; ahead/behind and the project list update when it finishes.
 

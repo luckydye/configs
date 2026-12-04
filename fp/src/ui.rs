@@ -109,7 +109,7 @@ pub fn build(app: &App) -> Ui {
     root.add(&Text::new(app, "").height(1));
 
     let filter = Input::new(app).placeholder("/ filter");
-    let projects_label = Text::new(app, "[1] Projects").fg(theme.muted).height(1);
+    let projects_label = Text::new(app, "Projects").fg(theme.muted).height(1);
 
     let projects = Table::new(app)
         .set_columns([
@@ -144,7 +144,7 @@ pub fn build(app: &App) -> Ui {
         .column()
         .child(&filter)
         .child(&Text::new(app, "").height(1));
-    let commits_label = Text::new(app, "[4] Commits").fg(theme.muted).height(1);
+    let commits_label = Text::new(app, "Commits").fg(theme.muted).height(1);
     let commits_view = View::new(app).column();
     let mut commit_lines = Vec::new();
     for _ in 0..20 {
@@ -171,7 +171,7 @@ pub fn build(app: &App) -> Ui {
     branches.visible(false);
     stashes.visible(false);
 
-    let files_label = Text::new(app, "[2] Changes").fg(theme.muted).height(1);
+    let files_label = Text::new(app, "Changes").fg(theme.muted).height(1);
     let files = Table::new(app)
         .set_columns([
             Column::new("state").width(ColumnWidth::Cells(12)),
@@ -180,7 +180,7 @@ pub fn build(app: &App) -> Ui {
         .show_header(false)
         .height(1);
     let gap = Text::new(app, "").height(1);
-    let diff_label = Text::new(app, "[3] Diff").fg(theme.muted).height(1);
+    let diff_label = Text::new(app, "Diff").fg(theme.muted).height(1);
     let diff = Diff::new(app)
         .line_numbers(false)
         .colors(diff_colors(app))
@@ -305,9 +305,9 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
     ui.projects.focusable(false);
 
     let nav_label = match state.nav {
-        Nav::Projects => "[1] Projects",
-        Nav::Branches => "[1] Branches",
-        Nav::Stashes => "[1] Stashes",
+        Nav::Projects => "Projects",
+        Nav::Branches => "Branches",
+        Nav::Stashes => "Stashes",
     };
     ui.projects_label.set_text(nav_label);
     let nav_focused = match state.nav {
@@ -495,9 +495,9 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
     });
 
     let changes_label = match state.selected_project() {
-        Some(project) if file_count == 0 => format!("[2] Changes · {} · clean", project.label),
-        Some(project) => format!("[2] Changes · {}", project.label),
-        None => "[2] Changes".to_string(),
+        Some(project) if file_count == 0 => format!("Changes · {} · clean", project.label),
+        Some(project) => format!("Changes · {}", project.label),
+        None => "Changes".to_string(),
     };
     ui.files_label.set_text(changes_label);
     ui.files_label.fg(if files_focused {
@@ -507,9 +507,9 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
     });
 
     let diff_title = if state.diff_label.is_empty() {
-        "[3] Diff".to_string()
+        "Diff".to_string()
     } else {
-        format!("[3] Diff · {}", state.diff_label)
+        format!("Diff · {}", state.diff_label)
     };
     ui.diff_label.set_text(diff_title);
     ui.diff_label.fg(if diff_focused {
