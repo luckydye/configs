@@ -64,6 +64,8 @@ The palette lists only actions for the focused panel and the current selection, 
 
 Git commands that may prompt (commit signing, hooks, credentials) release the terminal while they run and then redraw.
 
+On a fresh VM, Rex.app's first SSH connection can take several seconds. `fp` does not block on it: the session is created, the terminal returns, and a small background helper focuses the session in Rex.app as soon as the host is connected.
+
 ## Startup cache
 
 The project list and its statuses are cached in `~/.cache/fp`, so `fp` opens full and instantly, then refreshes in the background. Only a run with no cache shows `scanning…`.

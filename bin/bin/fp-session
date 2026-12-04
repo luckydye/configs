@@ -58,21 +58,26 @@ if [ -z "$remote" ]; then
 	fi
 
 	# Rex.app can add and connect a host from its address, so a new VM
-	# needs no manual entry. The first connect over ssh takes a moment.
+	# needs no manual entry. Its first SSH connection takes a while, so
+	# do not hold the terminal: select the session once it is up.
 	rex -C "$app" do client.host.connect host="$host" >/dev/null 2>&1
 
-	for _ in {1..100}; do
-		remote=$(rex -S "$host" client ls --json |
-			jq -r '[.clients[] | select(.info.kind == "app" and .connection_state == "connected")][0].client_id // empty')
-		[ -n "$remote" ] && break
-		sleep 0.2
-	done
-fi
+	nohup bash -c '
+		host=$1
+		session=$2
+		for _ in {1..150}; do
+			remote=$(rex -S "$host" client ls --json 2>/dev/null |
+				jq -r "[.clients[] | select(.info.kind == \"app\" and .connection_state == \"connected\")][0].client_id // empty")
+			if [ -n "$remote" ]; then
+				rex -S "$host" -C "$remote" do session.select session_id="$session" >/dev/null 2>&1
+				exit 0
+			fi
+			sleep 0.2
+		done
+	' _ "$host" "$session" >/dev/null 2>&1 &
 
-if [ -z "$remote" ]; then
-	echo "Rex.app could not connect to vm-$name." >&2
-	echo "Add it once in Settings > Remote Hosts > Add Remote Host… as $host." >&2
-	exit 1
+	echo "Session $name is ready; Rex.app opens it when it connects."
+	exit 0
 fi
 
 rex -S "$host" -C "$remote" do session.select session_id="$session"
