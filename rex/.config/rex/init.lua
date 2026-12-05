@@ -13,3 +13,7 @@ if file then
 
   file:close()
 end
+
+local source = debug.getinfo(1, "S").source:gsub("^@", "")
+local config_dir = source:match("^(.*)/") or "."
+dofile(config_dir .. "/fp.lua")

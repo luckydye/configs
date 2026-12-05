@@ -108,6 +108,17 @@ On a fresh VM, Rex.app's first SSH connection can take several seconds. `fp` doe
 
 The project list and its statuses are cached in `~/.cache/fp`, so `fp` opens full and instantly, then refreshes in the background. Only a run with no cache shows `scanning…`.
 
+## Rex integration
+
+`rex/.config/rex/fp.lua` adds custom actions to Rex's command palette:
+
+- `fp: Open Picker` — opens the fp TUI in a new terminal window.
+- `fp: Open Session…` — picks a project and starts its VM/Rex session.
+- `fp: Open Terminal…` — picks a project and opens a local terminal there.
+- `fp: Git Actions…` — picks a project, then fetch, pull, push, stage, unstage, commit, amend, stash, checkout a branch, open a session, or open a terminal.
+
+Run `rex config reload` after changing the Lua file. `fp --list` prints the project list as tab-separated rows (`path`, label, branch, changes, last commit), which the Rex actions use.
+
 ## Configuration
 
 - `FP_ROOT` — directory scanned for repositories (default `~/source`, depth 2).

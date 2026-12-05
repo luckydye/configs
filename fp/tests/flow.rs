@@ -867,3 +867,17 @@ fn focus_marker_follows_the_focused_pane() {
     let screen = app.render().text();
     assert!(screen.contains("▌ Diff"), "{screen}");
 }
+
+#[test]
+fn list_prints_projects_for_rex() {
+    let root = TempRoot::new("list");
+    repo(root.path(), "alpha");
+    let output = Command::new(env!("CARGO_BIN_EXE_fp"))
+        .arg("--list")
+        .env("FP_ROOT", root.path())
+        .output()
+        .expect("run fp --list");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("alpha\talpha\tmain\t0\t"), "{stdout}");
+}
