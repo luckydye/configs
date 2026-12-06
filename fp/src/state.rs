@@ -1,5 +1,6 @@
+use crate::ci::Pipeline;
 use crate::git::{self, Branch, Commit, FileRow, ReviewFile, Snapshot, Stash};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -397,6 +398,18 @@ impl Project {
     }
 }
 
+#[derive(Clone)]
+pub struct Preview {
+    pub label: String,
+    pub title: String,
+    pub body: String,
+    pub author: String,
+    pub when: String,
+    pub files: Vec<git::FileChange>,
+    pub additions: u64,
+    pub deletions: u64,
+}
+
 pub struct State {
     pub root: PathBuf,
     pub projects: Vec<Project>,
@@ -413,6 +426,12 @@ pub struct State {
     pub branch_sel: usize,
     pub commits: Vec<Commit>,
     pub branch_commits: Vec<Commit>,
+    pub pipelines: HashMap<String, Pipeline>,
+    pub ci_error: Option<String>,
+    pub preview: Option<Preview>,
+    pub preview_sel: usize,
+    pub preview_loading: bool,
+    pub preview_diff_loading: bool,
     pub stashes: Vec<Stash>,
     /// Index into the combined stashes-then-commits list.
     pub history_sel: usize,
@@ -442,6 +461,12 @@ impl State {
             branch_sel: 0,
             commits: Vec::new(),
             branch_commits: Vec::new(),
+            pipelines: HashMap::new(),
+            ci_error: None,
+            preview: None,
+            preview_sel: 0,
+            preview_loading: false,
+            preview_diff_loading: false,
             stashes: Vec::new(),
             history_sel: 0,
             filter: String::new(),
@@ -503,6 +528,15 @@ impl State {
         }
     }
 
+    pub fn commit_pipeline(&self, commit: &Commit) -> Option<&Pipeline> {
+        self.pipelines.get(&commit.sha)
+    }
+
+    pub fn selected_pipeline(&self) -> Option<&Pipeline> {
+        self.selected_commit()
+            .and_then(|commit| self.commit_pipeline(commit))
+    }
+
     pub fn selected_commit(&self) -> Option<&Commit> {
         let index = self
             .history_sel
@@ -511,28 +545,48 @@ impl State {
         self.commits.get(index)
     }
 
-    pub fn history_label(&self) -> String {
-        match self.history_target() {
-            Some(HistoryTarget::WorkingTree) | None => self
-                .selected_file()
-                .map(|file| file.path.clone())
-                .unwrap_or_default(),
-            Some(HistoryTarget::Stash(reference)) => self
-                .stashes
+    pub fn preview_active(&self) -> bool {
+        self.preview.is_some()
+    }
+
+    pub fn preview_nodes(&self) -> Vec<PathNode> {
+        let Some(preview) = &self.preview else {
+            return Vec::new();
+        };
+        build_path_nodes(
+            preview
+                .files
                 .iter()
-                .find(|stash| stash.reference == reference)
-                .map(|stash| format!("{} · {}", stash.reference, stash.message))
-                .unwrap_or(reference),
-            Some(HistoryTarget::Commit(hash)) => self
-                .commits
-                .iter()
-                .find(|commit| commit.hash == hash)
-                .map(|commit| {
-                    let short = commit.hash.get(..7).unwrap_or(&commit.hash);
-                    format!("{short} · {}", commit.subject)
-                })
-                .unwrap_or(hash),
+                .enumerate()
+                .map(|(row, file)| (row, file.path.as_str())),
+            |row| basename(&preview.files[row].path).to_string(),
+        )
+    }
+
+    pub fn clamp_preview_sel(&mut self) {
+        self.preview_sel = self
+            .preview_sel
+            .min(self.preview_nodes().len().saturating_sub(1));
+    }
+
+    pub fn preview_diff_file(&self) -> Option<&git::FileChange> {
+        let preview = self.preview.as_ref()?;
+        match self.preview_nodes().get(self.preview_sel)? {
+            PathNode::File { row, .. } => preview.files.get(*row),
+            PathNode::Dir { rows, .. } => preview.files.get(*rows.first()?),
         }
+    }
+
+    pub fn select_preview_path(&mut self, path: &str) {
+        let nodes = self.preview_nodes();
+        self.preview_sel = nodes
+            .iter()
+            .position(|node| {
+                matches!(node, PathNode::File { row, .. }
+                    if self.preview.as_ref().is_some_and(|preview| preview.files[*row].path == path))
+            })
+            .unwrap_or(0);
+        self.clamp_preview_sel();
     }
 
     pub fn selected_file(&self) -> Option<&FileRow> {

@@ -24,6 +24,9 @@ fp diff [path] --commit REV [--file PATH]
 fp log [path] [-n COUNT] [--branch REF]
 fp branches [path]
 fp stashes [path]
+fp ci [path] [--branch REF] [--pipeline ID]
+fp ci jobs [path] [--branch REF] [--pipeline ID]
+fp ci log [path] --job ID_OR_NAME [--follow]
 ```
 
 `path` defaults to `.` and can point anywhere inside a repository. `fp context` combines the branch, upstream, ahead/behind, default review base, changed files, stashes, and recent commits in one call. `fp review` uses the same default-base resolution as the TUI.
@@ -49,6 +52,8 @@ fp stashes [path]
 The filter is the single focus stop for the project list. It starts focused, typing filters, and ↑/↓ move the list without leaving it. The list itself never takes focus; `tab` goes to the history list, then the changes panel. Clicking a project (or a review file) returns focus to the filter; clicking another panel focuses it.
 
 The focused panel's section label turns blue, bold, and gets a `▌` marker.
+
+Diffs show line numbers and `+`/`-` signs and are syntax-highlighted with tree-sitter. Rust, JavaScript/TypeScript, Markdown, and Zig grammars are bundled; PHP is registered through `tree-sitter-php`. Selecting a commit shows its message, author, relative date, file count, and line totals above the diff. Its changed files replace the working-tree list, so each file in a multi-file commit can be inspected individually instead of only seeing the first file. Commit details and per-file diffs load off the UI thread after a short debounce, so moving through History stays responsive.
 
 Projects are ordered by the newest commit on any local branch. A rule separates projects active in the last 14 days from older ones. `History` starts with the working tree, then stashes, then the last twenty commits on the current branch: the hash is colored by the branch that contains the commit, followed by the author's initials and the subject. Selecting a commit or stash previews its diff on the right; selecting `Working tree` shows the selected file's working diff again.
 
@@ -134,6 +139,31 @@ The project list and its statuses are cached in `~/.cache/fp`, so `fp` opens ful
 - `fp: Git Actions…` — picks a project, then fetch, pull, push, stage, unstage, commit, amend, stash, checkout a branch, open a session, or open a terminal.
 
 Run `rex config reload` after changing the Lua file. `fp --list` prints the project list as tab-separated rows (`path`, label, branch, changes, last commit), which the Rex actions use.
+
+## GitLab CI
+
+Set `GITLAB_TOKEN` to a personal or project access token with `read_api` scope. fp derives the GitLab host and project path from the repository's remote; `GITLAB_URL` overrides the web origin.
+
+The History panel marks commits with their latest pipeline state:
+
+- `✓` success
+- `✕` failed
+- `●` running
+- `○` pending or created
+- `–` canceled, skipped, or manual
+
+Select a commit to see `CI #ID status` in the footer. Pipeline states load in the background for the selected project, so they never block the UI. If they cannot load, the footer shows the reason; the most common one is a missing `GITLAB_TOKEN`.
+
+The CLI exposes the same data:
+
+```sh
+fp ci                      # latest pipeline and jobs for the current branch
+fp ci jobs                 # jobs only
+fp ci log --job rspec      # a job trace, by name or numeric ID
+fp ci log --job 123 --follow
+```
+
+`fp ci` and `fp ci jobs` accept `--pipeline ID` or `--branch REF` when the latest pipeline is not the one you want.
 
 ## Configuration
 

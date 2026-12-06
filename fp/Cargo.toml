@@ -4,7 +4,8 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-opentui = "0.9.13"
+opentui = { version = "0.9.13", features = ["tree-sitter"] }
+tree-sitter-php = "0.25"
 
 [profile.release]
 strip = true

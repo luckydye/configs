@@ -87,8 +87,25 @@ pub struct ChangeStats {
 }
 
 #[derive(Clone, Debug)]
+pub struct FileChange {
+    pub path: String,
+    pub status: char,
+    pub additions: Option<u64>,
+    pub deletions: Option<u64>,
+}
+
+#[derive(Clone, Debug)]
+pub struct CommitDetails {
+    pub hash: String,
+    pub author: String,
+    pub when: String,
+    pub message: String,
+}
+
+#[derive(Clone, Debug)]
 pub struct Commit {
     pub hash: String,
+    pub sha: String,
     pub initials: String,
     pub author: String,
     pub subject: String,
@@ -215,6 +232,7 @@ pub fn commits_limit(repo: &Path, revision: &str, limit: usize) -> Result<Vec<Co
     Ok(entries
         .into_iter()
         .map(|(hash, author, time, subject)| Commit {
+            sha: hash.clone(),
             hash: hash.chars().take(8).collect(),
             initials: initials(&author),
             author,
@@ -433,20 +451,6 @@ pub fn diff(repo: &Path, file: &FileRow) -> Result<String, String> {
     }
 }
 
-/// The new path of the first file in a unified diff.
-pub fn diff_path(diff: &str) -> Option<String> {
-    diff.lines().find_map(|line| {
-        let rest = line.strip_prefix("diff --git ")?;
-        rest.rsplit_once(" b/")
-            .map(|(_, path)| path.to_string())
-            .or_else(|| rest.strip_prefix("b/").map(str::to_string))
-    })
-}
-
-pub fn commit_diff(repo: &Path, hash: &str) -> Result<String, String> {
-    commit_diff_path(repo, hash, None)
-}
-
 pub fn commit_diff_path(repo: &Path, hash: &str, path: Option<&str>) -> Result<String, String> {
     let mut args = vec![
         "--no-pager",
@@ -468,20 +472,113 @@ pub fn commit_diff_path(repo: &Path, hash: &str, path: Option<&str>) -> Result<S
     }
 }
 
-pub fn stash_diff(repo: &Path, reference: &str) -> Result<String, String> {
+pub fn commit_details(repo: &Path, revision: &str) -> Result<CommitDetails, String> {
     let output = run(
         repo,
         &[
             "--no-pager",
+            "show",
+            "-s",
+            "--format=%H%x09%an%x09%ar%x09%B",
+            revision,
+        ],
+    )?;
+    let mut fields = output.splitn(4, '\t');
+    let hash = fields.next().unwrap_or("").trim().to_string();
+    let author = fields.next().unwrap_or("").trim().to_string();
+    let when = fields.next().unwrap_or("").trim().to_string();
+    let message = fields.next().unwrap_or("").trim().to_string();
+    Ok(CommitDetails {
+        hash,
+        author,
+        when,
+        message,
+    })
+}
+
+pub fn commit_file_changes(repo: &Path, revision: &str) -> Result<Vec<FileChange>, String> {
+    let statuses = run(
+        repo,
+        &[
+            "show",
+            "--name-status",
+            "-z",
+            "--format=",
+            "--no-renames",
+            revision,
+        ],
+    )?;
+    let stats = run(
+        repo,
+        &["show", "--numstat", "--format=", "--no-renames", revision],
+    )?;
+    Ok(file_changes(&statuses, &stats))
+}
+
+pub fn stash_file_changes(repo: &Path, reference: &str) -> Result<Vec<FileChange>, String> {
+    let statuses = run(
+        repo,
+        &[
             "stash",
             "show",
-            "--no-color",
-            "--patch",
+            "--name-status",
+            "-z",
+            "--no-renames",
             reference,
         ],
     )?;
+    let stats = run(
+        repo,
+        &["stash", "show", "--numstat", "--no-renames", reference],
+    )?;
+    Ok(file_changes(&statuses, &stats))
+}
+
+fn file_changes(statuses: &str, stats: &str) -> Vec<FileChange> {
+    let mut counts: HashMap<String, (Option<u64>, Option<u64>)> = HashMap::new();
+    for line in stats.lines() {
+        let mut fields = line.splitn(3, '\t');
+        let Some(added) = fields.next() else { continue };
+        let Some(removed) = fields.next() else {
+            continue;
+        };
+        let Some(path) = fields.next() else { continue };
+        counts.insert(path.to_string(), (added.parse().ok(), removed.parse().ok()));
+    }
+    let mut files = Vec::new();
+    let mut fields = statuses.split('\0');
+    while let Some(status) = fields.next() {
+        if status.is_empty() {
+            continue;
+        }
+        let Some(path) = fields.next() else { break };
+        let (additions, deletions) = counts.get(path).copied().unwrap_or((None, None));
+        files.push(FileChange {
+            path: path.to_string(),
+            status: status.chars().next().unwrap_or('?'),
+            additions,
+            deletions,
+        });
+    }
+    files
+}
+
+pub fn stash_diff_path(repo: &Path, reference: &str, path: &str) -> Result<String, String> {
+    let base = format!("{reference}^");
+    let output = run(
+        repo,
+        &[
+            "--no-pager",
+            "diff",
+            "--no-color",
+            &base,
+            reference,
+            "--",
+            path,
+        ],
+    )?;
     if output.trim().is_empty() {
-        Ok(format!("No changes in {reference}"))
+        Ok(format!("No changes for {path}"))
     } else {
         Ok(output)
     }

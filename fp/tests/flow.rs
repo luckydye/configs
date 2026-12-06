@@ -1,3 +1,4 @@
+use fp::ci::Pipeline;
 use fp::controller::Controller;
 use fp::state::Nav;
 use opentui::prelude::{MouseButton, MouseEventKind};
@@ -80,6 +81,15 @@ fn app_for(root: &Path) -> (TestApp, std::rc::Rc<Controller>) {
     let controller = Controller::new(&app, root.to_path_buf(), Vec::new());
     controller.load_blocking();
     (app, controller)
+}
+
+fn settle_preview(app: &TestApp, controller: &Controller) {
+    app.advance(Duration::from_millis(200));
+    assert!(app.wait_until(Duration::from_secs(2), || {
+        let state = controller.state();
+        let state = state.borrow();
+        !state.preview_loading && !state.preview_diff_loading
+    }));
 }
 
 #[test]
@@ -500,13 +510,17 @@ fn history_selects_stashes_and_commits() {
     }
 
     app.press("down");
+    settle_preview(&app, &controller);
     assert!(controller.state().borrow().selected_stash().is_some());
     let screen = app.render().text();
-    assert!(screen.contains("Diff · notes.txt · stash@{0}"), "{screen}");
+    assert!(screen.contains("Files · stash@{0}"), "{screen}");
+    assert!(screen.contains("Diff · notes.txt"), "{screen}");
     assert!(screen.contains("two"), "{screen}");
     app.press("down");
+    settle_preview(&app, &controller);
     assert!(controller.state().borrow().selected_stash().is_none());
     app.press("up");
+    settle_preview(&app, &controller);
     assert!(controller.state().borrow().selected_stash().is_some());
     app.press("enter");
     let stashes = git(&repo, &["stash", "list"]);
@@ -558,13 +572,16 @@ fn clicking_history_rows_selects_them() {
     app.mouse(MouseEventKind::Down(MouseButton::Left), 40, stash_y);
     assert!(controller.state().borrow().selected_stash().is_some());
     app.mouse(MouseEventKind::Up(MouseButton::Left), 40, stash_y);
+    settle_preview(&app, &controller);
     let screen = app.render().text();
-    assert!(screen.contains("Diff · notes.txt · stash@{0}"), "{screen}");
+    assert!(screen.contains("Files · stash@{0}"), "{screen}");
+    assert!(screen.contains("Diff · notes.txt"), "{screen}");
 
     app.click(40, commit_y);
     assert!(controller.state().borrow().selected_stash().is_none());
+    settle_preview(&app, &controller);
     let screen = app.render().text();
-    assert!(screen.contains("Diff · notes.txt · 564aca6"), "{screen}");
+    assert!(screen.contains("Diff · notes.txt"), "{screen}");
 
     app.click(40, stash_y);
     assert!(controller.state().borrow().selected_stash().is_some());
@@ -692,11 +709,8 @@ fn changes_are_a_compacted_tree_and_stage_by_directory() {
 #[test]
 fn history_shows_commit_diff_when_not_on_the_working_tree() {
     let root = TempRoot::new("history-diff");
-    let repo = modified(root.path());
-    let (app, _controller) = app_for(root.path());
-    let head = git(&repo, &["rev-parse", "--short=7", "HEAD"])
-        .trim()
-        .to_string();
+    modified(root.path());
+    let (app, controller) = app_for(root.path());
 
     let screen = app.render().text();
     assert!(screen.contains("Working tree"), "{screen}");
@@ -704,15 +718,14 @@ fn history_shows_commit_diff_when_not_on_the_working_tree() {
 
     app.press("tab");
     app.press("down");
+    settle_preview(&app, &controller);
     let screen = app.render().text();
-    assert!(
-        screen.contains(&format!("Diff · notes.txt · {head}")),
-        "{screen}"
-    );
+    assert!(screen.contains("Diff · notes.txt"), "{screen}");
     assert!(!screen.contains("two"), "{screen}");
     assert!(screen.contains("one"), "{screen}");
 
     app.press("up");
+    settle_preview(&app, &controller);
     let screen = app.render().text();
     assert!(screen.contains("Diff · notes.txt"), "{screen}");
     assert!(screen.contains("two"), "{screen}");
@@ -970,4 +983,77 @@ fn agent_review_diff_log_and_refs_emit_json() {
 
     let stashes = fp_cli(root.path(), &["stashes", path]);
     assert_eq!(stashes.trim(), "[]");
+}
+
+#[test]
+fn history_shows_pipeline_state_for_commits() {
+    let root = TempRoot::new("pipeline");
+    modified(root.path());
+    let (app, controller) = app_for(root.path());
+    let commit = {
+        let state = controller.state();
+        let state = state.borrow();
+        state.commits[0].clone()
+    };
+    controller.state().borrow_mut().pipelines.insert(
+        commit.sha.clone(),
+        Pipeline {
+            id: 42,
+            status: "success".to_string(),
+            sha: commit.sha.clone(),
+            web_url: "https://gitlab.test/jobs/42".to_string(),
+        },
+    );
+
+    app.press("tab");
+    let screen = app.render().text();
+    let line = screen
+        .lines()
+        .find(|line| line.contains(&commit.hash))
+        .expect("commit row");
+    assert!(line.contains('✓'), "{screen}");
+
+    app.press("down");
+    let screen = app.render().text();
+    assert!(screen.contains("CI #42 success"), "{screen}");
+}
+
+#[test]
+fn commit_preview_shows_message_stats_and_each_file() {
+    let root = TempRoot::new("commit-preview");
+    let repo = repo(root.path(), "alpha");
+    fs::write(repo.join("a.rs"), "fn a() {}\n").expect("write a");
+    fs::write(repo.join("b.rs"), "fn b() {}\n").expect("write b");
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "init"]);
+    fs::write(repo.join("a.rs"), "fn a() { println!(\"a\"); }\n").expect("modify a");
+    fs::write(repo.join("b.rs"), "fn b() { println!(\"b\"); }\n").expect("modify b");
+    git(&repo, &["add", "."]);
+    git(
+        &repo,
+        &[
+            "commit",
+            "-qm",
+            "feat: two files",
+            "-m",
+            "This is the commit body.",
+        ],
+    );
+
+    let (app, controller) = app_for(root.path());
+    app.press("tab");
+    app.press("down");
+    settle_preview(&app, &controller);
+    let screen = app.render().text();
+    assert!(screen.contains("Files · "), "{screen}");
+    assert!(screen.contains("feat: two files"), "{screen}");
+    assert!(screen.contains("This is the commit body."), "{screen}");
+    assert!(screen.contains("2 files · +"), "{screen}");
+    assert!(screen.contains("Diff · a.rs"), "{screen}");
+
+    app.press("tab");
+    app.press("down");
+    settle_preview(&app, &controller);
+    let screen = app.render().text();
+    assert!(screen.contains("Diff · b.rs"), "{screen}");
 }

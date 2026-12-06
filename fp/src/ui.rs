@@ -77,6 +77,10 @@ pub struct Ui {
     pub projects_label: Text,
     pub files_label: Text,
     pub files_gap: Text,
+    pub commit_info: View,
+    pub commit_title: Text,
+    pub commit_body: Text,
+    pub commit_meta: Text,
     pub diff_label: Text,
     pub header: Text,
     pub message: Text,
@@ -186,9 +190,26 @@ pub fn build(app: &App) -> Ui {
         .show_header(false)
         .height(1);
     let files_gap = Text::new(app, "").height(1);
+    let commit_title = Text::new(app, "")
+        .fg(theme.foreground)
+        .bold()
+        .height(1)
+        .truncate(true);
+    let commit_body = Text::new(app, "")
+        .fg(theme.muted)
+        .wrap(WrapMode::Word)
+        .height(0);
+    let commit_meta = Text::new(app, "").fg(theme.muted).height(1).truncate(true);
+    let commit_info = View::new(app)
+        .column()
+        .child(&commit_title)
+        .child(&commit_body)
+        .child(&Text::new(app, "").height(1))
+        .child(&commit_meta)
+        .visible(false);
     let diff_label = Text::new(app, "Diff").fg(theme.muted).height(1);
     let diff = Diff::new(app)
-        .line_numbers(false)
+        .line_numbers(true)
         .colors(diff_colors(app))
         .grow(1.0);
 
@@ -198,6 +219,7 @@ pub fn build(app: &App) -> Ui {
         .child(&files_label)
         .child(&files)
         .child(&files_gap)
+        .child(&commit_info)
         .child(&diff_label)
         .child(&diff);
 
@@ -294,6 +316,10 @@ pub fn build(app: &App) -> Ui {
         projects_label,
         files_label,
         files_gap,
+        commit_info,
+        commit_title,
+        commit_body,
+        commit_meta,
         diff_label,
         header,
         message,
@@ -307,6 +333,17 @@ pub fn build(app: &App) -> Ui {
         palette_label,
         palette_input,
         palette_list,
+    }
+}
+
+fn pipeline_badge(status: &str, theme: &Theme) -> (&'static str, Color) {
+    match status {
+        "success" => ("✓", theme.success),
+        "failed" => ("✕", theme.error),
+        "running" => ("●", theme.warning),
+        "pending" | "created" => ("○", theme.warning),
+        "canceled" | "skipped" | "manual" => ("–", theme.muted),
+        _ => ("?", theme.muted),
     }
 }
 
@@ -509,10 +546,16 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
             }
             match state.branch_commits.get(index) {
                 Some(commit) => {
+                    let (mark, color) = state
+                        .commit_pipeline(commit)
+                        .map(|pipeline| pipeline_badge(&pipeline.status, &theme))
+                        .unwrap_or((" ", theme.muted));
                     let hash = format!("{:<8} ", commit.hash);
+                    let mark = format!("{mark} ");
                     let initials = format!("{:<3}", commit.initials);
                     line.set_text(vec![
                         hash.as_str().fg(theme.accent),
+                        mark.as_str().fg(color),
                         initials.as_str().fg(theme.muted),
                         commit.subject.as_str().fg(theme.foreground),
                     ])
@@ -574,10 +617,14 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
         }
         match state.commits.get(index - 1 - stash_count) {
             Some(commit) => {
+                let (mark, mark_color) = state
+                    .commit_pipeline(commit)
+                    .map(|pipeline| pipeline_badge(&pipeline.status, &theme))
+                    .unwrap_or((" ", theme.muted));
                 if is_selected {
                     let plain = format!(
-                        "{:<8} {:<3}{}",
-                        commit.hash, commit.initials, commit.subject
+                        "{:<8} {} {:<3}{}",
+                        commit.hash, mark, commit.initials, commit.subject
                     );
                     line.set_text(
                         format!("{plain:<80}")
@@ -589,9 +636,11 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
                     let branch = commit.branch.as_deref().unwrap_or(&current_branch);
                     let color = branch_color(branch, &current_branch, &theme);
                     let hash = format!("{:<8} ", commit.hash);
+                    let mark = format!("{mark} ");
                     let initials = format!("{:<3}", commit.initials);
                     line.set_text(vec![
                         hash.as_str().fg(color),
+                        mark.as_str().fg(mark_color),
                         initials.as_str().fg(theme.muted),
                         commit.subject.as_str().fg(theme.foreground),
                     ])
@@ -610,34 +659,99 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
     };
     ui.commits_view.height(Length::Cells(rows as f32));
 
-    let change_nodes = state.change_nodes();
-    let file_rows: Vec<[String; 2]> = change_nodes
-        .iter()
-        .map(|node| match node {
-            crate::state::PathNode::Dir { label, depth, rows } => [
-                if rows.iter().all(|row| state.files[*row].staged) {
-                    "●".to_string()
-                } else {
-                    String::new()
-                },
-                format!("{}{}/", "  ".repeat(*depth), label),
-            ],
-            crate::state::PathNode::File { row, name, depth } => {
-                let file = &state.files[*row];
-                [
-                    format!("{}{}", if file.staged { "●" } else { " " }, file.status),
+    let preview = state.preview.as_ref();
+    let preview_loading = state.preview_loading;
+    let file_rows: Vec<[String; 2]> = if preview_loading {
+        Vec::new()
+    } else if let Some(preview) = preview {
+        state
+            .preview_nodes()
+            .iter()
+            .map(|node| match node {
+                crate::state::PathNode::Dir { label, depth, .. } => {
+                    [String::new(), format!("{}{}/", "  ".repeat(*depth), label)]
+                }
+                crate::state::PathNode::File { row, name, depth } => [
+                    preview.files[*row].status.to_string(),
                     format!("{}{}", "  ".repeat(*depth), name),
-                ]
-            }
-        })
-        .collect();
+                ],
+            })
+            .collect()
+    } else {
+        state
+            .change_nodes()
+            .iter()
+            .map(|node| match node {
+                crate::state::PathNode::Dir { label, depth, rows } => [
+                    if rows.iter().all(|row| state.files[*row].staged) {
+                        "●".to_string()
+                    } else {
+                        String::new()
+                    },
+                    format!("{}{}/", "  ".repeat(*depth), label),
+                ],
+                crate::state::PathNode::File { row, name, depth } => {
+                    let file = &state.files[*row];
+                    [
+                        format!("{}{}", if file.staged { "●" } else { " " }, file.status),
+                        format!("{}{}", "  ".repeat(*depth), name),
+                    ]
+                }
+            })
+            .collect()
+    };
     let change_count = file_rows.len();
     ui.files.set_rows(file_rows);
+    let selected_change = if preview.is_some() {
+        state.preview_sel
+    } else {
+        state.file_sel
+    };
     ui.files
-        .select((change_count > 0).then_some(state.file_sel));
+        .select((change_count > 0).then_some(selected_change));
     ui.files
         .height(Length::Cells(change_count.clamp(1, 12) as f32));
-    let file_count = state.files.len();
+    let file_count = if preview_loading {
+        0
+    } else {
+        preview
+            .map(|preview| preview.files.len())
+            .unwrap_or(state.files.len())
+    };
+
+    if preview_loading {
+        ui.commit_info.visible(true);
+        ui.commit_title.set_text("loading…");
+        ui.commit_body.visible(false);
+        ui.commit_meta.set_text("");
+    } else if let Some(preview) = preview {
+        ui.commit_info.visible(true);
+        ui.commit_title.set_text(&preview.title);
+        let body = preview.body.trim();
+        let body_lines = body.lines().count().min(4);
+        ui.commit_body
+            .set_text(body)
+            .height(Length::Cells(body_lines as f32))
+            .visible(!body.is_empty());
+        let mut meta = Vec::new();
+        if !preview.author.is_empty() {
+            meta.push(preview.author.clone());
+        }
+        if !preview.when.is_empty() {
+            meta.push(preview.when.clone());
+        }
+        meta.push(format!(
+            "{} file{} · +{} −{}",
+            preview.files.len(),
+            if preview.files.len() == 1 { "" } else { "s" },
+            preview.additions,
+            preview.deletions
+        ));
+        ui.commit_meta.set_text(meta.join(" · "));
+    } else {
+        ui.commit_info.visible(false);
+        ui.commit_body.visible(false);
+    }
 
     let branch_rows: Vec<[String; 3]> = state
         .branches
@@ -717,10 +831,23 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
     });
 
     if !reviewing {
-        let changes_label = match state.selected_project() {
-            Some(project) if file_count == 0 => format!("Changes · {} · clean", project.label),
-            Some(project) => format!("Changes · {}", project.label),
-            None => "Changes".to_string(),
+        let changes_label = if state.preview_loading {
+            "Files · loading…".to_string()
+        } else if let Some(preview) = &state.preview {
+            format!(
+                "Files · {} · {} file{}",
+                preview.label,
+                preview.files.len(),
+                if preview.files.len() == 1 { "" } else { "s" }
+            )
+        } else {
+            match state.selected_project() {
+                Some(project) if file_count == 0 => {
+                    format!("Changes · {} · clean", project.label)
+                }
+                Some(project) => format!("Changes · {}", project.label),
+                None => "Changes".to_string(),
+            }
         };
         ui.files_label.set_text(if files_focused {
             format!("▌ {changes_label}")
@@ -891,7 +1018,18 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
         " type to filter · ↑/↓ move · ctrl-o branches · ctrl-f/p fetch/pull · ctrl-k actions · esc clear"
             .to_string()
     } else if history_focused && state.confirm.is_none() && state.prompt.is_none() {
-        " j/k move · ctrl-k actions · esc back".to_string()
+        match state.selected_pipeline() {
+            Some(pipeline) => format!(
+                " CI #{} {} · j/k move · ctrl-k actions · esc back",
+                pipeline.id, pipeline.status
+            ),
+            None => match &state.ci_error {
+                Some(error) if state.pipelines.is_empty() => {
+                    format!(" CI: {error} · j/k move · ctrl-k actions · esc back")
+                }
+                _ => " j/k move · ctrl-k actions · esc back".to_string(),
+            },
+        }
     } else if let Some(prompt) = state.prompt {
         match prompt {
             Prompt::Commit { amend: true } => {
@@ -899,6 +1037,8 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
             }
             Prompt::Commit { amend: false } => " enter: commit · esc: cancel".to_string(),
         }
+    } else if state.preview_active() {
+        " j/k move · tab diff · esc back to history · read-only commit".to_string()
     } else {
         match state.nav {
             Nav::Projects => {

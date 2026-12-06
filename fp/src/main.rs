@@ -14,6 +14,16 @@ fn project_root() -> PathBuf {
     }
 }
 
+fn register_syntax() {
+    let grammar = opentui::syntax::Grammar::new(
+        tree_sitter_php::LANGUAGE_PHP,
+        tree_sitter_php::HIGHLIGHTS_QUERY,
+    );
+    if let Err(error) = opentui::syntax::register("php", grammar) {
+        eprintln!("fp: could not register PHP syntax: {error}");
+    }
+}
+
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if !args.is_empty() {
@@ -30,6 +40,7 @@ fn main() -> Result<()> {
         };
     }
 
+    register_syntax();
     let mut options = AppOptions::default()
         .with_theme(fp::ui::theme())
         .with_title("fp");

@@ -1,6 +1,9 @@
+use fp::ci;
 use fp::git::{self, Commit, FileRow};
 use fp::state;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 pub enum CliError {
     Usage(String),
@@ -21,9 +24,12 @@ struct Options {
     file: Option<String>,
     commit: Option<String>,
     branch: Option<String>,
+    pipeline: Option<String>,
+    job: Option<String>,
     limit: Option<usize>,
     staged: bool,
     patch: bool,
+    follow: bool,
     json: bool,
 }
 
@@ -40,6 +46,7 @@ pub fn run(args: &[String]) -> Result<(), CliError> {
         Some("log") => log(&args[1..]),
         Some("branches") => branches(&args[1..]),
         Some("stashes") => stashes(&args[1..]),
+        Some("ci") => ci(&args[1..]),
         Some(command) if command.starts_with('-') => {
             Err(CliError::Usage(format!("unknown argument: {command}")))
         }
@@ -60,6 +67,9 @@ USAGE
   fp log [path] [options]     Print commit history.
   fp branches [path]          Print local branches.
   fp stashes [path]           Print stashes.
+  fp ci [path] [options]      Print the latest GitLab pipeline and jobs.
+  fp ci jobs [path] [options] Print only pipeline jobs.
+  fp ci log [path] --job JOB  Print a job trace.
   fp --help                   Print this help and exit.
 
 COMMON OPTIONS
@@ -87,6 +97,16 @@ LOG
 
   COUNT defaults to 20. REF defaults to HEAD.
 
+GITLAB CI
+  fp ci [path] [--branch REF] [--pipeline ID]
+  fp ci jobs [path] [--branch REF] [--pipeline ID]
+  fp ci log [path] --job ID_OR_NAME [--branch REF] [--pipeline ID] [--follow]
+
+  Requires GITLAB_TOKEN with read_api access. The GitLab host and project path
+  come from the repository's origin remote. --pipeline selects a pipeline;
+  otherwise the latest pipeline for the branch is used. A job may be named by
+  numeric ID or by its name in that pipeline. --follow streams a running trace.
+
 --list OUTPUT
   Without --json, one project per line, newest commit first, no header,
   tab-separated: path, label, branch, changes, last_commit. With --json, an
@@ -94,8 +114,10 @@ LOG
   spaces.
 
 ENVIRONMENT
-  FP_ROOT      Directory scanned for repositories (default: ~/source, depth 2).
-  FP_SESSION   Session command run by the TUI's Enter action.
+  FP_ROOT       Directory scanned for repositories (default: ~/source, depth 2).
+  FP_SESSION    Session command run by the TUI's Enter action.
+  GITLAB_TOKEN  Personal or project access token with read_api scope.
+  GITLAB_URL    Override the GitLab web origin derived from the remote.
 
 EXAMPLES
   fp
@@ -104,6 +126,8 @@ EXAMPLES
   fp review --base origin/develop --patch
   fp diff --staged --file src/main.rs
   fp log -n 5 --branch feature
+  fp ci
+  fp ci log --job rspec --follow
 
 Exit status is 0 on success, 1 on a runtime error, and 2 for invalid usage.
 ";
@@ -118,7 +142,9 @@ fn parse(args: &[String]) -> Result<Options, CliError> {
             "--json" => options.json = true,
             "--staged" => options.staged = true,
             "--patch" => options.patch = true,
-            "--base" | "--head" | "--file" | "--commit" | "--branch" | "-n" => {
+            "--follow" => options.follow = true,
+            "--base" | "--head" | "--file" | "--commit" | "--branch" | "--pipeline" | "--job"
+            | "-n" => {
                 let Some(value) = args.get(index) else {
                     return Err(CliError::Usage(format!("{argument} needs a value")));
                 };
@@ -129,6 +155,8 @@ fn parse(args: &[String]) -> Result<Options, CliError> {
                     "--file" => options.file = Some(value.clone()),
                     "--commit" => options.commit = Some(value.clone()),
                     "--branch" => options.branch = Some(value.clone()),
+                    "--pipeline" => options.pipeline = Some(value.clone()),
+                    "--job" => options.job = Some(value.clone()),
                     "-n" => {
                         options.limit = Some(value.parse().map_err(|_| {
                             CliError::Usage(format!("invalid count for -n: {value}"))
@@ -387,6 +415,130 @@ fn stashes(args: &[String]) -> Result<(), CliError> {
     Ok(())
 }
 
+fn ci(args: &[String]) -> Result<(), CliError> {
+    match args.first().map(String::as_str) {
+        Some("jobs") => ci_jobs(&args[1..]),
+        Some("log") => ci_log(&args[1..]),
+        _ => ci_summary(args),
+    }
+}
+
+fn ci_summary(args: &[String]) -> Result<(), CliError> {
+    let options = parse(args)?;
+    let repo = resolve_repo(options.path.as_deref())?;
+    let client = ci::Client::from_repo(&repo).map_err(CliError::Failure)?;
+    let (pipeline, pipeline_id) = fetch_pipeline(&client, &repo, &options)?;
+    let jobs = match pipeline_id {
+        Some(id) => client.jobs(id).map_err(CliError::Failure)?,
+        None => "[]".to_string(),
+    };
+    println!(
+        "{{\"host\":{},\"project\":{},\"pipeline\":{},\"jobs\":{}}}",
+        json_string(&client.host),
+        json_string(&client.project),
+        pipeline,
+        jobs
+    );
+    Ok(())
+}
+
+fn ci_jobs(args: &[String]) -> Result<(), CliError> {
+    let options = parse(args)?;
+    let repo = resolve_repo(options.path.as_deref())?;
+    let client = ci::Client::from_repo(&repo).map_err(CliError::Failure)?;
+    let (_, pipeline_id) = fetch_pipeline(&client, &repo, &options)?;
+    let jobs = match pipeline_id {
+        Some(id) => client.jobs(id).map_err(CliError::Failure)?,
+        None => "[]".to_string(),
+    };
+    println!("{jobs}");
+    Ok(())
+}
+
+fn ci_log(args: &[String]) -> Result<(), CliError> {
+    let options = parse(args)?;
+    if options.follow && options.json {
+        return Err(CliError::Usage(
+            "--follow cannot be combined with --json".to_string(),
+        ));
+    }
+    let job = options
+        .job
+        .as_deref()
+        .ok_or_else(|| CliError::Usage("fp ci log needs --job ID_OR_NAME".to_string()))?;
+    let repo = resolve_repo(options.path.as_deref())?;
+    let client = ci::Client::from_repo(&repo).map_err(CliError::Failure)?;
+    let job_id = if let Ok(id) = job.parse::<u64>() {
+        id
+    } else {
+        let (_, pipeline_id) = fetch_pipeline(&client, &repo, &options)?;
+        client
+            .resolve_job(job, pipeline_id)
+            .map_err(CliError::Failure)?
+    };
+
+    if options.json {
+        let trace = client.trace(job_id).map_err(CliError::Failure)?;
+        println!(
+            "{{\"host\":{},\"project\":{},\"job_id\":{},\"trace\":{}}}",
+            json_string(&client.host),
+            json_string(&client.project),
+            job_id,
+            json_string(&String::from_utf8_lossy(&trace))
+        );
+        return Ok(());
+    }
+
+    if options.follow {
+        follow_trace(&client, job_id)?;
+    } else {
+        let trace = client.trace(job_id).map_err(CliError::Failure)?;
+        print!("{}", String::from_utf8_lossy(&trace));
+    }
+    Ok(())
+}
+
+fn fetch_pipeline(
+    client: &ci::Client,
+    repo: &Path,
+    options: &Options,
+) -> Result<(String, Option<u64>), CliError> {
+    if let Some(id) = &options.pipeline {
+        return client.pipeline(id).map_err(CliError::Failure);
+    }
+    let branch = match &options.branch {
+        Some(branch) => branch.clone(),
+        None => {
+            let snapshot = git::snapshot(repo)?;
+            if snapshot.branch == "(detached)" {
+                return Err(CliError::Failure(
+                    "detached HEAD; pass --branch or --pipeline".to_string(),
+                ));
+            }
+            snapshot.branch
+        }
+    };
+    client.latest_pipeline(&branch).map_err(CliError::Failure)
+}
+
+fn follow_trace(client: &ci::Client, job_id: u64) -> Result<(), CliError> {
+    let mut printed = 0;
+    loop {
+        let status = client.job_status(job_id).map_err(CliError::Failure)?;
+        let trace = client.trace(job_id).map_err(CliError::Failure)?;
+        if trace.len() > printed {
+            print!("{}", String::from_utf8_lossy(&trace[printed..]));
+            std::io::stdout().flush().ok();
+            printed = trace.len();
+        }
+        if !matches!(status.trim(), "created" | "pending" | "running") {
+            break;
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+    Ok(())
+}
+
 fn resolve_repo(input: Option<&str>) -> Result<PathBuf, CliError> {
     let path = Path::new(input.unwrap_or("."));
     let path = path
@@ -438,8 +590,9 @@ fn file_json(file: &FileRow) -> String {
 
 fn commit_json(commit: &Commit) -> String {
     format!(
-        "{{\"hash\":{},\"initials\":{},\"author\":{},\"subject\":{},\"branch\":{},\"time\":{}}}",
+        "{{\"hash\":{},\"sha\":{},\"initials\":{},\"author\":{},\"subject\":{},\"branch\":{},\"time\":{}}}",
         json_string(&commit.hash),
+        json_string(&commit.sha),
         json_string(&commit.initials),
         json_string(&commit.author),
         json_string(&commit.subject),
