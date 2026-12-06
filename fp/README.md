@@ -55,9 +55,9 @@ The focused panel's section label turns blue, bold, and gets a `▌` marker.
 
 Diffs show line numbers and `+`/`-` signs and are syntax-highlighted with tree-sitter. Rust, JavaScript/TypeScript, Markdown, and Zig grammars are bundled; PHP is registered through `tree-sitter-php`. Selecting a commit shows its message, author, relative date, file count, and line totals above the diff. Its changed files replace the working-tree list, so each file in a multi-file commit can be inspected individually instead of only seeing the first file. Commit details and per-file diffs load off the UI thread after a short debounce, so moving through History stays responsive. Commits, stashes, and pipeline states are cached in memory per project: revisiting a project shows them immediately while a refresh runs in the background.
 
-Projects are ordered by the newest commit on any local branch. A rule separates projects active in the last 14 days from older ones. `History` starts with the working tree, then stashes, then the last twenty commits on the current branch: the hash is colored by the branch that contains the commit, followed by the author's initials and the subject. Selecting a commit or stash previews its diff on the right; selecting `Working tree` shows the selected file's working diff again.
+Projects are ordered by the newest commit on any local branch. A rule separates projects active in the last 14 days from older ones. `History` starts with the working tree, then stashes, then commits on the current branch: the hash is colored by the branch that contains the commit, followed by the author's initials and the subject. More commits load in batches as you scroll past the first sixty, in a scrolling window rather than a bounded list. Selecting a commit or stash previews its diff on the right; selecting `Working tree` shows the selected file's working diff again.
 
-Changes are shown as a compacted path tree (`src/deep/inner` collapses into one row). There are no separate Staged and Unstaged sections: a filled dot before the status marks a staged file or directory. Directories can be staged or unstaged as a whole, and only the basename is shown under its directory.
+Changes are shown as a compacted path tree (`src/deep/inner` collapses into one row). Files stay in stable path order when staged or unstaged. There are no separate Staged and Unstaged sections: a filled dot before the status marks a staged file or directory. Directories can be staged or unstaged as a whole, and only the basename is shown under its directory.
 
 Selection never blocks the UI: the list and files come from the cached snapshot immediately, then the project's status, commits, and the selected file's diff refresh in the background after a short debounce. A project left selected for two seconds gets a background `git fetch`; ahead/behind and the project list update when it finishes.
 
@@ -152,7 +152,7 @@ The History panel marks commits with their latest pipeline state:
 - `○` pending or created
 - `–` canceled, skipped, or manual
 
-Select a commit to see `CI #ID status` in the footer. Pipeline states load in the background for the selected project, so they never block the UI, and cached states appear immediately when revisiting a project. If they cannot load, the footer shows the reason; the most common one is a missing `GITLAB_TOKEN`.
+Select a commit to see `CI #ID status` in the footer. If its pipeline failed, press `l` to load the failed job logs; when several jobs failed, a picker chooses between them. `esc` closes the log and returns to History. Pipeline states load in the background for the selected project, so they never block the UI, and cached states appear immediately when revisiting a project. If they cannot load, the footer shows the reason; the most common one is a missing `GITLAB_TOKEN`.
 
 The CLI exposes the same data:
 

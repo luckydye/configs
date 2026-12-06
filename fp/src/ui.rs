@@ -1,4 +1,4 @@
-use crate::state::{Confirm, HISTORY_ROWS, Nav, Prompt, State};
+use crate::state::{Confirm, HISTORY_ROWS, Nav, PROJECT_HISTORY_ROWS, Prompt, State};
 use opentui::prelude::*;
 use opentui::widget::DiffColors;
 
@@ -74,6 +74,7 @@ pub struct Ui {
     pub commits_label: Text,
     pub commits_row: View,
     pub diff: Diff,
+    pub ci_log: Code,
     pub projects_label: Text,
     pub files_label: Text,
     pub files_gap: Text,
@@ -212,6 +213,11 @@ pub fn build(app: &App) -> Ui {
         .line_numbers(true)
         .colors(diff_colors(app))
         .grow(1.0);
+    let ci_log = Code::new(app)
+        .line_numbers(false)
+        .follow(true)
+        .grow(1.0)
+        .visible(false);
 
     let right = View::new(app)
         .column()
@@ -221,7 +227,8 @@ pub fn build(app: &App) -> Ui {
         .child(&files_gap)
         .child(&commit_info)
         .child(&diff_label)
-        .child(&diff);
+        .child(&diff)
+        .child(&ci_log);
 
     let main = View::new(app)
         .row()
@@ -321,6 +328,7 @@ pub fn build(app: &App) -> Ui {
         commit_body,
         commit_meta,
         diff_label,
+        ci_log,
         header,
         message,
         hint,
@@ -370,6 +378,9 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
     let focused = app.focused();
 
     let reviewing = state.nav == Nav::Review;
+    let log = state.ci_log.as_ref();
+    ui.ci_log.visible(!reviewing && log.is_some());
+    ui.diff.visible(reviewing || log.is_none());
     let (left_percent, left_max) = if reviewing { (28.0, 44) } else { (32.0, 50) };
     ui.left
         .width(Length::Percent(left_percent))
@@ -501,8 +512,9 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
     let visible = if branch_mode {
         total.min(branch_visible.max(1))
     } else {
-        total
+        total.min(PROJECT_HISTORY_ROWS)
     };
+    let history_offset = state.history_offset.min(total.saturating_sub(visible));
     let show_commits = if branch_mode {
         state.selected_project().is_some() && !state.branches.is_empty()
     } else {
@@ -538,13 +550,13 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
         .selected_project()
         .map(|project| project.branch().to_string())
         .unwrap_or_default();
-    for (index, line) in ui.commit_lines.iter().enumerate() {
+    for (line_index, line) in ui.commit_lines.iter().enumerate() {
         if branch_mode {
-            if index >= visible {
+            if line_index >= visible {
                 line.visible(false);
                 continue;
             }
-            match state.branch_commits.get(index) {
+            match state.branch_commits.get(line_index) {
                 Some(commit) => {
                     let (mark, color) = state
                         .commit_pipeline(commit)
@@ -567,14 +579,15 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
             }
             continue;
         }
-        if loading && index == 1 {
+        if loading && line_index == 1 {
             line.set_text("loading…".fg(theme.muted)).visible(true);
             continue;
         }
-        if index >= visible {
+        if line_index >= visible {
             line.visible(false);
             continue;
         }
+        let index = history_offset + line_index;
         let is_selected = index == selected;
         if index == 0 {
             if is_selected {
@@ -655,7 +668,7 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
     let rows = if branch_mode {
         visible.max(1)
     } else {
-        total + usize::from(loading)
+        visible + usize::from(loading)
     };
     ui.commits_view.height(Length::Cells(rows as f32));
 
@@ -827,7 +840,7 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
         .is_some_and(|focused| focused.is(&ui.files));
     let diff_focused = focused.as_ref().is_some_and(|focused| {
         let (left, right) = ui.diff.code_views();
-        focused.is(&left) || focused.is(&right)
+        focused.is(&left) || focused.is(&right) || focused.is(&ui.ci_log)
     });
 
     if !reviewing {
@@ -866,7 +879,14 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
         });
     }
 
-    let diff_title = if diff_label.is_empty() {
+    if let Some(log) = log
+        && ui.ci_log.code() != log.text
+    {
+        ui.ci_log.set_code(log.text.clone());
+    }
+    let diff_title = if let Some(log) = log {
+        format!("Log · {} · {}", log.job, log.status)
+    } else if diff_label.is_empty() {
         "Diff".to_string()
     } else {
         format!("Diff · {diff_label}")
@@ -1017,8 +1037,18 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
     } else if filter_focused {
         " type to filter · ↑/↓ move · ctrl-o branches · ctrl-f/p fetch/pull · ctrl-k actions · esc clear"
             .to_string()
+    } else if history_focused
+        && state.commits_loading_more
+        && state.confirm.is_none()
+        && state.prompt.is_none()
+    {
+        " loading more commits…".to_string()
     } else if history_focused && state.confirm.is_none() && state.prompt.is_none() {
         match state.selected_pipeline() {
+            Some(pipeline) if pipeline.status == "failed" => format!(
+                " CI #{} failed · l logs · j/k move · ctrl-k actions · esc back",
+                pipeline.id
+            ),
             Some(pipeline) => format!(
                 " CI #{} {} · j/k move · ctrl-k actions · esc back",
                 pipeline.id, pipeline.status
@@ -1037,6 +1067,12 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
             }
             Prompt::Commit { amend: false } => " enter: commit · esc: cancel".to_string(),
         }
+    } else if state.ci_log.is_some()
+        && focused
+            .as_ref()
+            .is_some_and(|focused| focused.is(&ui.ci_log))
+    {
+        " j/k scroll · esc close log".to_string()
     } else if state.preview_active() {
         " j/k move · tab diff · esc back to history · read-only commit".to_string()
     } else {

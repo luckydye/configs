@@ -46,6 +46,24 @@ pub struct CiLoaded {
     pub result: Result<Vec<ci::Pipeline>, String>,
 }
 
+pub struct CiJobsLoaded {
+    pub path: PathBuf,
+    pub pipeline_id: u64,
+    pub result: Result<Vec<ci::Job>, String>,
+}
+
+pub struct CiTraceLoaded {
+    pub path: PathBuf,
+    pub pipeline_id: u64,
+    pub job: ci::Job,
+    pub result: Result<Vec<u8>, String>,
+}
+
+pub struct MoreCommitsLoaded {
+    pub path: PathBuf,
+    pub result: Result<Vec<git::Commit>, String>,
+}
+
 pub struct PreviewData {
     pub preview: crate::state::Preview,
     pub file: Option<String>,
@@ -154,6 +172,8 @@ fn build_preview_diff(repo: &Path, target: &HistoryTarget, file: &str) -> Result
 
 type HistoryCache = HashMap<PathBuf, (Vec<git::Commit>, Vec<git::Stash>)>;
 
+const HISTORY_BATCH: usize = 60;
+
 pub struct Controller {
     app: App,
     ui: Ui,
@@ -166,6 +186,7 @@ pub struct Controller {
     ci_fetching: Rc<RefCell<HashSet<PathBuf>>>,
     ci_cache: Rc<RefCell<HashMap<PathBuf, Vec<ci::Pipeline>>>>,
     history_cache: Rc<RefCell<HistoryCache>>,
+    loading_commits: Rc<RefCell<HashSet<PathBuf>>>,
     launching: Rc<RefCell<HashSet<PathBuf>>>,
 }
 
@@ -190,6 +211,7 @@ impl Controller {
             ci_fetching: Rc::new(RefCell::new(HashSet::new())),
             ci_cache: Rc::new(RefCell::new(HashMap::new())),
             history_cache: Rc::new(RefCell::new(HashMap::new())),
+            loading_commits: Rc::new(RefCell::new(HashSet::new())),
             launching: Rc::new(RefCell::new(HashSet::new())),
         });
         Self::bind(&controller);
@@ -331,6 +353,21 @@ impl Controller {
         controller
             .app
             .on_message(move |_cx, message: &CiLoaded| c.apply_ci(message));
+
+        let c = controller.clone();
+        controller
+            .app
+            .on_message(move |_cx, message: &CiJobsLoaded| c.apply_ci_jobs(message));
+
+        let c = controller.clone();
+        controller
+            .app
+            .on_message(move |_cx, message: &CiTraceLoaded| c.apply_ci_trace(message));
+
+        let c = controller.clone();
+        controller
+            .app
+            .on_message(move |_cx, message: &MoreCommitsLoaded| c.apply_more_commits(message));
 
         let c = controller.clone();
         controller
@@ -489,6 +526,7 @@ impl Controller {
             PaletteAction::Checkout => self.checkout_selected(),
             PaletteAction::PopStash(index) => self.stash_pop(index),
             PaletteAction::ApplyStash(index) => self.stash_apply(index),
+            PaletteAction::CiLog(job) => self.show_ci_log(job),
             PaletteAction::DropStash(index) => self.ask_drop_stash(index),
             PaletteAction::StashAll => self.stash_push(),
             PaletteAction::Fetch => self.run_project_action(git::fetch, "fetch"),
@@ -746,10 +784,15 @@ impl Controller {
             return;
         }
         drop(state);
-        self.state.borrow_mut().history_sel = index;
+        {
+            let mut state = self.state.borrow_mut();
+            state.history_sel = index;
+            state.reveal_history();
+        }
         self.ui.commits_view.focus();
         self.sync();
         self.schedule_preview();
+        self.maybe_load_more_commits();
     }
 
     fn navigate_history(self: &Rc<Self>, cx: &mut Cx<'_>, key: &KeyEvent) {
@@ -769,16 +812,20 @@ impl Controller {
         if key.matches("up") || key.matches("k") {
             let mut state = self.state.borrow_mut();
             state.history_sel = state.history_sel.saturating_sub(1);
+            state.reveal_history();
             drop(state);
             self.sync();
             self.schedule_preview();
+            self.maybe_load_more_commits();
             cx.stop_propagation();
         } else if key.matches("down") || key.matches("j") {
             let mut state = self.state.borrow_mut();
             state.history_sel = (state.history_sel + 1).min(len - 1);
+            state.reveal_history();
             drop(state);
             self.sync();
             self.schedule_preview();
+            self.maybe_load_more_commits();
             cx.stop_propagation();
         } else if key.matches("esc") {
             self.ui.filter.focus();
@@ -835,11 +882,15 @@ impl Controller {
             state.commits.clear();
             state.pipelines.clear();
             state.ci_error = None;
+            state.ci_log = None;
+            state.ci_jobs.clear();
             state.preview = None;
             state.preview_sel = 0;
             state.preview_loading = false;
             state.preview_diff_loading = false;
             state.history_sel = 0;
+            state.history_offset = 0;
+            state.commits_loading_more = false;
             state.loading = true;
             if let Some(path) = state.selected_project().map(|project| project.path.clone())
                 && let Some((commits, stashes)) = self.history_cache.borrow().get(&path).cloned()
@@ -984,6 +1035,11 @@ impl Controller {
     fn schedule_preview(&self) {
         if let Some(timer) = self.preview_timer.borrow_mut().take() {
             self.app.cancel_timer(timer);
+        }
+        {
+            let mut state = self.state.borrow_mut();
+            state.ci_log = None;
+            state.ci_jobs.clear();
         }
         let target = {
             let state = self.state.borrow();
@@ -1155,7 +1211,7 @@ impl Controller {
     fn load_commits(&self) {
         let commits = self
             .current_repo()
-            .and_then(|repo| git::commits(&repo).ok())
+            .and_then(|repo| git::commits_limit(&repo, "HEAD", HISTORY_BATCH).ok())
             .unwrap_or_default();
         self.state.borrow_mut().commits = commits;
     }
@@ -1234,6 +1290,247 @@ impl Controller {
         self.sync();
     }
 
+    fn ci_log_focused(&self) -> bool {
+        self.app
+            .focused()
+            .is_some_and(|focused| focused.is(&self.ui.ci_log))
+    }
+
+    fn open_ci_logs(&self) {
+        let target = {
+            let state = self.state.borrow();
+            let Some(project) = state.selected_project() else {
+                return;
+            };
+            state
+                .selected_pipeline()
+                .map(|pipeline| (project.path.clone(), pipeline.id, pipeline.status.clone()))
+        };
+        let Some((path, pipeline_id, status)) = target else {
+            self.report("no pipeline for the selected commit", true);
+            return;
+        };
+        if status != "failed" {
+            self.report(format!("pipeline is {status}"), false);
+            return;
+        }
+        self.state.borrow_mut().message("loading CI jobs…", false);
+        self.sync();
+        let proxy = self.app.proxy();
+        std::thread::spawn(move || {
+            let result =
+                ci::Client::from_repo(&path).and_then(|client| client.job_list(pipeline_id));
+            let _ = proxy.send(CiJobsLoaded {
+                path,
+                pipeline_id,
+                result,
+            });
+        });
+    }
+
+    fn apply_ci_jobs(&self, message: &CiJobsLoaded) {
+        let current = {
+            let state = self.state.borrow();
+            state
+                .selected_project()
+                .map(|project| project.path.clone())
+                .as_deref()
+                == Some(message.path.as_path())
+                && state
+                    .selected_pipeline()
+                    .is_some_and(|pipeline| pipeline.id == message.pipeline_id)
+        };
+        if !current {
+            return;
+        }
+        let jobs = match &message.result {
+            Ok(jobs) => jobs.clone(),
+            Err(error) => {
+                self.report(error.clone(), true);
+                return;
+            }
+        };
+        self.state.borrow_mut().ci_jobs = jobs.clone();
+        let failed: Vec<ci::Job> = jobs
+            .into_iter()
+            .filter(|job| job.status == "failed")
+            .collect();
+        if failed.is_empty() {
+            self.report("no failed jobs in this pipeline", false);
+            return;
+        }
+        if failed.len() == 1 {
+            self.fetch_ci_trace(message.path.clone(), message.pipeline_id, failed[0].clone());
+            return;
+        }
+        let entries: Vec<PaletteEntry> = failed
+            .into_iter()
+            .map(|job| {
+                PaletteEntry::new(
+                    PaletteAction::CiLog(job.id),
+                    format!("logs · {}", job.name),
+                    job.stage,
+                )
+            })
+            .collect();
+        self.state.borrow_mut().palette = Some(Palette::new(PaletteContext::History, entries));
+        self.sync();
+        self.ui.palette_input.set_value("");
+        self.ui.palette_input.focus();
+        self.sync();
+    }
+
+    fn show_ci_log(&self, job_id: u64) {
+        let target = {
+            let state = self.state.borrow();
+            let Some(project) = state.selected_project() else {
+                return;
+            };
+            let Some(pipeline) = state.selected_pipeline() else {
+                return;
+            };
+            state
+                .ci_jobs
+                .iter()
+                .find(|job| job.id == job_id)
+                .map(|job| (project.path.clone(), pipeline.id, job.clone()))
+        };
+        let Some((path, pipeline_id, job)) = target else {
+            self.report("unknown CI job", true);
+            return;
+        };
+        self.fetch_ci_trace(path, pipeline_id, job);
+    }
+
+    fn fetch_ci_trace(&self, path: PathBuf, pipeline_id: u64, job: ci::Job) {
+        self.state
+            .borrow_mut()
+            .message(format!("loading {}…", job.name), false);
+        self.sync();
+        let proxy = self.app.proxy();
+        std::thread::spawn(move || {
+            let result = ci::Client::from_repo(&path).and_then(|client| client.trace(job.id));
+            let _ = proxy.send(CiTraceLoaded {
+                path,
+                pipeline_id,
+                job,
+                result,
+            });
+        });
+    }
+
+    fn apply_ci_trace(&self, message: &CiTraceLoaded) {
+        let current = {
+            let state = self.state.borrow();
+            state
+                .selected_project()
+                .map(|project| project.path.clone())
+                .as_deref()
+                == Some(message.path.as_path())
+                && state
+                    .selected_pipeline()
+                    .is_some_and(|pipeline| pipeline.id == message.pipeline_id)
+        };
+        if !current {
+            return;
+        }
+        match &message.result {
+            Ok(trace) => {
+                let text = String::from_utf8_lossy(trace).into_owned();
+                let mut state = self.state.borrow_mut();
+                state.ci_log = Some(crate::state::CiLogView {
+                    job: message.job.name.clone(),
+                    status: message.job.status.clone(),
+                    text,
+                });
+                state.message = None;
+            }
+            Err(error) => {
+                let mut state = self.state.borrow_mut();
+                state.ci_log = None;
+                state.message = Some(crate::state::Message {
+                    text: error.clone(),
+                    error: true,
+                });
+            }
+        }
+        self.sync();
+        self.ui.ci_log.focus();
+        self.sync();
+    }
+
+    fn close_ci_log(&self) {
+        self.state.borrow_mut().ci_log = None;
+        self.sync();
+        self.ui.commits_view.focus();
+        self.sync();
+    }
+
+    fn maybe_load_more_commits(&self) {
+        let target = {
+            let state = self.state.borrow();
+            if state.nav != Nav::Projects {
+                return;
+            }
+            let Some(project) = state.selected_project() else {
+                return;
+            };
+            if state.commits.len() < HISTORY_BATCH {
+                return;
+            }
+            let Some(commit) = state.selected_commit() else {
+                return;
+            };
+            let index = state
+                .commits
+                .iter()
+                .position(|candidate| candidate.sha == commit.sha)
+                .unwrap_or(0);
+            if index + 10 < state.commits.len() {
+                return;
+            }
+            (project.path.clone(), state.commits.len() + 40)
+        };
+        let (path, limit) = target;
+        if !self.loading_commits.borrow_mut().insert(path.clone()) {
+            return;
+        }
+        self.state.borrow_mut().commits_loading_more = true;
+        self.sync();
+        let proxy = self.app.proxy();
+        std::thread::spawn(move || {
+            let result = git::commits_limit(&path, "HEAD", limit);
+            let _ = proxy.send(MoreCommitsLoaded { path, result });
+        });
+    }
+
+    fn apply_more_commits(&self, message: &MoreCommitsLoaded) {
+        self.loading_commits.borrow_mut().remove(&message.path);
+        self.state.borrow_mut().commits_loading_more = false;
+        let selected = self
+            .state
+            .borrow()
+            .selected_project()
+            .map(|project| project.path.clone());
+        if selected.as_deref() != Some(message.path.as_path()) {
+            return;
+        }
+        let Ok(commits) = &message.result else {
+            return;
+        };
+        let mut state = self.state.borrow_mut();
+        state.commits = commits.clone();
+        state.clamp_history_sel();
+        state.reveal_history();
+        let stashes = state.stashes.clone();
+        drop(state);
+        self.history_cache
+            .borrow_mut()
+            .insert(message.path.clone(), (commits.clone(), stashes));
+        self.sync();
+        self.maybe_load_more_commits();
+    }
+
     /// Reads the selected project (and file diff) off the UI thread after the selection settles.
     fn schedule_load(&self, project: bool) {
         if let Some(timer) = self.data_timer.borrow_mut().take() {
@@ -1267,8 +1564,11 @@ impl Controller {
                 let (snapshot, last_commit, commits, stashes, diff) = std::thread::scope(|scope| {
                     let snapshot = project.then(|| scope.spawn(|| git::snapshot(&path).ok()));
                     let last_commit = project.then(|| scope.spawn(|| git::last_commit(&path)));
-                    let commits =
-                        project.then(|| scope.spawn(|| git::commits(&path).unwrap_or_default()));
+                    let commits = project.then(|| {
+                        scope.spawn(|| {
+                            git::commits_limit(&path, "HEAD", HISTORY_BATCH).unwrap_or_default()
+                        })
+                    });
                     let stashes =
                         project.then(|| scope.spawn(|| git::stashes(&path).unwrap_or_default()));
                     let diff = file
@@ -1316,7 +1616,7 @@ impl Controller {
                 let result = git::fetch(&path);
                 let snapshot = git::snapshot(&path).ok();
                 let last_commit = git::last_commit(&path);
-                let commits = git::commits(&path).ok();
+                let commits = git::commits_limit(&path, "HEAD", HISTORY_BATCH).ok();
                 let _ = proxy.send(Fetched {
                     path,
                     result,
@@ -1534,11 +1834,15 @@ impl Controller {
                 state.commits.clear();
                 state.pipelines.clear();
                 state.ci_error = None;
+                state.ci_log = None;
+                state.ci_jobs.clear();
                 state.preview = None;
                 state.preview_sel = 0;
                 state.preview_loading = false;
                 state.preview_diff_loading = false;
                 state.history_sel = 0;
+                state.history_offset = 0;
+                state.commits_loading_more = false;
                 state.loading = after.is_some();
             }
             self.sync();
@@ -2098,7 +2402,7 @@ impl Controller {
             let result = action(&path);
             let snapshot = git::snapshot(&path).ok();
             let last_commit = git::last_commit(&path);
-            let commits = git::commits(&path).ok();
+            let commits = git::commits_limit(&path, "HEAD", HISTORY_BATCH).ok();
             let _ = proxy.send(Fetched {
                 path,
                 result,
@@ -2234,11 +2538,15 @@ impl Controller {
                 state.commits.clear();
                 state.pipelines.clear();
                 state.ci_error = None;
+                state.ci_log = None;
+                state.ci_jobs.clear();
                 state.preview = None;
                 state.preview_sel = 0;
                 state.preview_loading = false;
                 state.preview_diff_loading = false;
                 state.history_sel = 0;
+                state.history_offset = 0;
+                state.commits_loading_more = false;
             }
             state.clamp_history_sel();
             state.loading = state.selected_project().is_some();
@@ -2294,6 +2602,20 @@ impl Controller {
             if key.matches("esc") {
                 self.close_prompt();
             }
+            return;
+        }
+
+        if self.ci_log_focused() {
+            if key.matches("esc") {
+                self.close_ci_log();
+                cx.stop_propagation();
+            }
+            return;
+        }
+
+        if key.matches("l") && self.history_focused() {
+            self.open_ci_logs();
+            cx.stop_propagation();
             return;
         }
 

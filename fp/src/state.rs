@@ -210,6 +210,7 @@ pub enum PaletteAction {
     Checkout,
     PopStash(usize),
     ApplyStash(usize),
+    CiLog(u64),
     DropStash(usize),
     StashAll,
     Fetch,
@@ -399,6 +400,13 @@ impl Project {
 }
 
 #[derive(Clone)]
+pub struct CiLogView {
+    pub job: String,
+    pub status: String,
+    pub text: String,
+}
+
+#[derive(Clone)]
 pub struct Preview {
     pub label: String,
     pub title: String,
@@ -428,6 +436,8 @@ pub struct State {
     pub branch_commits: Vec<Commit>,
     pub pipelines: HashMap<String, Pipeline>,
     pub ci_error: Option<String>,
+    pub ci_jobs: Vec<crate::ci::Job>,
+    pub ci_log: Option<CiLogView>,
     pub preview: Option<Preview>,
     pub preview_sel: usize,
     pub preview_loading: bool,
@@ -435,6 +445,8 @@ pub struct State {
     pub stashes: Vec<Stash>,
     /// Index into the combined stashes-then-commits list.
     pub history_sel: usize,
+    pub history_offset: usize,
+    pub commits_loading_more: bool,
     pub filter: String,
     pub prompt: Option<Prompt>,
     pub confirm: Option<Confirm>,
@@ -463,12 +475,16 @@ impl State {
             branch_commits: Vec::new(),
             pipelines: HashMap::new(),
             ci_error: None,
+            ci_jobs: Vec::new(),
+            ci_log: None,
             preview: None,
             preview_sel: 0,
             preview_loading: false,
             preview_diff_loading: false,
             stashes: Vec::new(),
             history_sel: 0,
+            history_offset: 0,
+            commits_loading_more: false,
             filter: String::new(),
             prompt: None,
             confirm: None,
@@ -492,11 +508,27 @@ impl State {
 
     /// The working tree entry is always first, followed by stashes and commits.
     pub fn history_len(&self) -> usize {
-        (1 + self.stashes.len() + self.commits.len()).min(PROJECT_HISTORY_ROWS)
+        1 + self.stashes.len() + self.commits.len()
     }
 
     pub fn clamp_history_sel(&mut self) {
         self.history_sel = self.history_sel.min(self.history_len().saturating_sub(1));
+        self.clamp_history_offset();
+    }
+
+    pub fn clamp_history_offset(&mut self) {
+        self.history_offset = self
+            .history_offset
+            .min(self.history_len().saturating_sub(PROJECT_HISTORY_ROWS));
+    }
+
+    pub fn reveal_history(&mut self) {
+        if self.history_sel < self.history_offset {
+            self.history_offset = self.history_sel;
+        } else if self.history_sel >= self.history_offset + PROJECT_HISTORY_ROWS {
+            self.history_offset = self.history_sel + 1 - PROJECT_HISTORY_ROWS;
+        }
+        self.clamp_history_offset();
     }
 
     pub fn working_tree_selected(&self) -> bool {

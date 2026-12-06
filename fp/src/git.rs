@@ -113,10 +113,18 @@ pub struct Commit {
     pub time: i64,
 }
 
+fn git_command(repo: &Path) -> Command {
+    let mut command = Command::new("git");
+    command.arg("-C").arg(repo).env("GIT_TERMINAL_PROMPT", "0");
+    let ssh = std::env::var("GIT_SSH_COMMAND")
+        .map(|command| format!("{command} -o BatchMode=yes"))
+        .unwrap_or_else(|_| "ssh -o BatchMode=yes".to_string());
+    command.env("GIT_SSH_COMMAND", ssh);
+    command
+}
+
 fn run(repo: &Path, args: &[&str]) -> Result<String, String> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo)
+    let output = git_command(repo)
         .args(args)
         .output()
         .map_err(|error| format!("git {}: {error}", args.join(" ")))?;
@@ -298,9 +306,7 @@ fn initials(name: &str) -> String {
 }
 
 fn run_input(repo: &Path, args: &[&str], input: &str) -> Result<String, String> {
-    let mut child = Command::new("git")
-        .arg("-C")
-        .arg(repo)
+    let mut child = git_command(repo)
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -396,11 +402,10 @@ fn change(fields: &[&str], path_index: usize, orig: Option<String>) -> Result<Ch
 }
 
 pub fn file_rows(snapshot: &Snapshot) -> Vec<FileRow> {
-    let mut staged = Vec::new();
-    let mut unstaged = Vec::new();
+    let mut rows = Vec::new();
     for change in &snapshot.changes {
         if change.untracked() {
-            unstaged.push(FileRow {
+            rows.push(FileRow {
                 path: change.path.clone(),
                 orig: change.orig.clone(),
                 status: '?',
@@ -409,7 +414,7 @@ pub fn file_rows(snapshot: &Snapshot) -> Vec<FileRow> {
             continue;
         }
         if change.index != '.' {
-            staged.push(FileRow {
+            rows.push(FileRow {
                 path: change.path.clone(),
                 orig: change.orig.clone(),
                 status: change.index,
@@ -417,7 +422,7 @@ pub fn file_rows(snapshot: &Snapshot) -> Vec<FileRow> {
             });
         }
         if change.worktree != '.' {
-            unstaged.push(FileRow {
+            rows.push(FileRow {
                 path: change.path.clone(),
                 orig: change.orig.clone(),
                 status: change.worktree,
@@ -425,8 +430,8 @@ pub fn file_rows(snapshot: &Snapshot) -> Vec<FileRow> {
             });
         }
     }
-    staged.extend(unstaged);
-    staged
+    rows.sort_by(|a, b| a.path.cmp(&b.path));
+    rows
 }
 
 pub fn diff(repo: &Path, file: &FileRow) -> Result<String, String> {

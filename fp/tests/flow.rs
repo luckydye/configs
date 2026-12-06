@@ -102,7 +102,7 @@ fn review_shows_projects_files_and_diff() {
     assert!(screen.contains("alpha"), "{screen}");
     assert!(screen.contains("notes.txt"), "{screen}");
     assert!(screen.contains("fresh.txt"), "{screen}");
-    assert!(screen.contains("two"), "diff is not on screen:\n{screen}");
+    assert!(screen.contains("new"), "diff is not on screen:\n{screen}");
     assert!(screen.contains("History"), "{screen}");
     assert!(screen.contains("init"), "{screen}");
 }
@@ -115,6 +115,7 @@ fn stage_then_unstage_a_file() {
 
     app.press("tab");
     app.press("tab");
+    app.press("down");
     app.press("space");
     assert!(git(&repo, &["diff", "--cached", "--name-only"]).contains("notes.txt"));
 
@@ -170,6 +171,7 @@ fn discard_asks_before_touching_the_worktree() {
 
     app.press("tab");
     app.press("tab");
+    app.press("down");
     app.press("d");
     let screen = app.render().text();
     assert!(screen.contains("Discard all changes"), "{screen}");
@@ -315,6 +317,7 @@ fn palette_shows_actions_for_the_focused_panel_and_runs_one() {
 
     app.press("tab");
     app.press("tab");
+    app.press("down");
     app.press(":");
     {
         let state = controller.state();
@@ -714,7 +717,7 @@ fn history_shows_commit_diff_when_not_on_the_working_tree() {
 
     let screen = app.render().text();
     assert!(screen.contains("Working tree"), "{screen}");
-    assert!(screen.contains("two"), "{screen}");
+    assert!(screen.contains("new"), "{screen}");
 
     app.press("tab");
     app.press("down");
@@ -727,8 +730,8 @@ fn history_shows_commit_diff_when_not_on_the_working_tree() {
     app.press("up");
     settle_preview(&app, &controller);
     let screen = app.render().text();
-    assert!(screen.contains("Diff · notes.txt"), "{screen}");
-    assert!(screen.contains("two"), "{screen}");
+    assert!(screen.contains("Diff · fresh.txt"), "{screen}");
+    assert!(screen.contains("new"), "{screen}");
 }
 
 #[test]
@@ -1014,6 +1017,7 @@ fn history_shows_pipeline_state_for_commits() {
     assert!(line.contains('✓'), "{screen}");
 
     app.press("down");
+    settle_preview(&app, &controller);
     let screen = app.render().text();
     assert!(screen.contains("CI #42 success"), "{screen}");
 }
@@ -1056,4 +1060,57 @@ fn commit_preview_shows_message_stats_and_each_file() {
     settle_preview(&app, &controller);
     let screen = app.render().text();
     assert!(screen.contains("Diff · b.rs"), "{screen}");
+}
+
+#[test]
+fn history_loads_more_commits_when_scrolling_past_twenty() {
+    let root = TempRoot::new("history-more");
+    let repo = repo(root.path(), "alpha");
+    for index in 0..65 {
+        fs::write(repo.join("work.txt"), format!("{index}\n")).expect("write work");
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-qm", &format!("commit {index:02}")]);
+    }
+
+    let (app, controller) = app_for(root.path());
+    app.press("tab");
+    for _ in 0..52 {
+        app.press("down");
+    }
+    assert!(app.wait_until(Duration::from_secs(3), || {
+        controller.state().borrow().commits.len() > 60
+    }));
+    for _ in 0..13 {
+        app.press("down");
+    }
+    assert_eq!(controller.state().borrow().history_sel, 65);
+    let screen = app.render().text();
+    assert!(screen.contains("commit 00"), "{screen}");
+}
+
+#[test]
+fn staging_a_file_does_not_reorder_the_change_tree() {
+    let root = TempRoot::new("stable-order");
+    modified(root.path());
+    let (app, controller) = app_for(root.path());
+
+    let paths = |controller: &Controller| {
+        let state = controller.state();
+        let state = state.borrow();
+        state
+            .change_nodes()
+            .iter()
+            .filter_map(|node| match node {
+                fp::state::PathNode::File { row, .. } => Some(state.files[*row].path.clone()),
+                _ => None,
+            })
+            .collect::<Vec<String>>()
+    };
+    let before = paths(&controller);
+
+    app.press("tab");
+    app.press("tab");
+    app.press("space");
+
+    assert_eq!(before, paths(&controller));
 }

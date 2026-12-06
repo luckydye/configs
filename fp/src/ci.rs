@@ -13,6 +13,14 @@ pub struct Pipeline {
     pub web_url: String,
 }
 
+#[derive(Clone, Debug)]
+pub struct Job {
+    pub id: u64,
+    pub name: String,
+    pub stage: String,
+    pub status: String,
+}
+
 pub struct Client {
     pub host: String,
     pub project: String,
@@ -53,6 +61,35 @@ impl Client {
     pub fn pipeline(&self, id: &str) -> Result<(String, Option<u64>), String> {
         let body = self.get(&format!("/pipelines/{}", percent_encode(id)))?;
         normalize_pipeline(&body, false)
+    }
+
+    pub fn job_list(&self, pipeline_id: u64) -> Result<Vec<Job>, String> {
+        let body = self.get(&format!("/pipelines/{pipeline_id}/jobs?per_page=100"))?;
+        let output = jq(
+            &body,
+            ".[] | [.id, .name, .stage, .status] | @tsv",
+            true,
+            &[],
+        )?;
+        let mut jobs = Vec::new();
+        for line in output.lines() {
+            let mut fields = line.splitn(4, '\t');
+            let Some(id) = fields.next().and_then(|id| id.parse().ok()) else {
+                continue;
+            };
+            let Some(name) = fields.next() else { continue };
+            let Some(stage) = fields.next() else { continue };
+            let Some(status) = fields.next() else {
+                continue;
+            };
+            jobs.push(Job {
+                id,
+                name: name.to_string(),
+                stage: stage.to_string(),
+                status: status.to_string(),
+            });
+        }
+        Ok(jobs)
     }
 
     pub fn jobs(&self, pipeline_id: u64) -> Result<String, String> {
