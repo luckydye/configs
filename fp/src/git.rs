@@ -80,12 +80,20 @@ pub struct ReviewFile {
     pub status: char,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct ChangeStats {
+    pub additions: Option<u64>,
+    pub deletions: Option<u64>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Commit {
     pub hash: String,
     pub initials: String,
+    pub author: String,
     pub subject: String,
     pub branch: Option<String>,
+    pub time: i64,
 }
 
 fn run(repo: &Path, args: &[&str]) -> Result<String, String> {
@@ -166,14 +174,14 @@ pub fn last_commit(repo: &Path) -> i64 {
 }
 
 pub fn commits(repo: &Path) -> Result<Vec<Commit>, String> {
-    collect_commits(repo, "HEAD", 20)
+    commits_limit(repo, "HEAD", 20)
 }
 
 pub fn commits_for(repo: &Path, revision: &str) -> Result<Vec<Commit>, String> {
-    collect_commits(repo, revision, 50)
+    commits_limit(repo, revision, 50)
 }
 
-fn collect_commits(repo: &Path, revision: &str, limit: usize) -> Result<Vec<Commit>, String> {
+pub fn commits_limit(repo: &Path, revision: &str, limit: usize) -> Result<Vec<Commit>, String> {
     let limit = limit.to_string();
     let output = run(
         repo,
@@ -182,31 +190,37 @@ fn collect_commits(repo: &Path, revision: &str, limit: usize) -> Result<Vec<Comm
             "log",
             "-n",
             &limit,
-            "--pretty=format:%H%x09%an%x09%s",
+            "--pretty=format:%H%x09%an%x09%at%x09%s",
             revision,
         ],
     )?;
-    let entries: Vec<(String, String, String)> = output
+    let entries: Vec<(String, String, i64, String)> = output
         .lines()
         .map(|line| {
-            let mut fields = line.splitn(3, '\t');
+            let mut fields = line.splitn(4, '\t');
             (
                 fields.next().unwrap_or("").to_string(),
                 fields.next().unwrap_or("").to_string(),
+                fields
+                    .next()
+                    .and_then(|time| time.parse().ok())
+                    .unwrap_or(0),
                 fields.next().unwrap_or("").to_string(),
             )
         })
         .collect();
-    let hashes: Vec<&str> = entries.iter().map(|(hash, _, _)| hash.as_str()).collect();
+    let hashes: Vec<&str> = entries.iter().map(|(hash, ..)| hash.as_str()).collect();
     let branches = branch_names(repo, &hashes);
     let current = current_branch(repo);
     Ok(entries
         .into_iter()
-        .map(|(hash, author, subject)| Commit {
+        .map(|(hash, author, time, subject)| Commit {
             hash: hash.chars().take(8).collect(),
             initials: initials(&author),
+            author,
             subject,
             branch: branches.get(&hash).cloned().or_else(|| current.clone()),
+            time,
         })
         .collect())
 }
@@ -430,17 +444,23 @@ pub fn diff_path(diff: &str) -> Option<String> {
 }
 
 pub fn commit_diff(repo: &Path, hash: &str) -> Result<String, String> {
-    let output = run(
-        repo,
-        &[
-            "--no-pager",
-            "show",
-            "--no-color",
-            "--format=",
-            "--patch",
-            hash,
-        ],
-    )?;
+    commit_diff_path(repo, hash, None)
+}
+
+pub fn commit_diff_path(repo: &Path, hash: &str, path: Option<&str>) -> Result<String, String> {
+    let mut args = vec![
+        "--no-pager",
+        "show",
+        "--no-color",
+        "--format=",
+        "--patch",
+        hash,
+    ];
+    if let Some(path) = path {
+        args.push("--");
+        args.push(path);
+    }
+    let output = run(repo, &args)?;
     if output.trim().is_empty() {
         Ok(format!("No changes in {hash}"))
     } else {
@@ -642,6 +662,38 @@ pub fn review_diff(repo: &Path, base: &str, head: &str, path: &str) -> Result<St
     } else {
         Ok(output)
     }
+}
+
+pub fn review_patch(repo: &Path, base: &str, head: &str) -> Result<String, String> {
+    let range = format!("{base}...{head}");
+    run(repo, &["--no-pager", "diff", "--no-color", &range])
+}
+
+/// Additions and deletions per file. Binary files have no counts.
+pub fn review_stats(
+    repo: &Path,
+    base: &str,
+    head: &str,
+) -> Result<HashMap<String, ChangeStats>, String> {
+    let range = format!("{base}...{head}");
+    let output = run(repo, &["diff", "--numstat", "--no-renames", &range])?;
+    let mut stats = HashMap::new();
+    for line in output.lines() {
+        let mut fields = line.splitn(3, '\t');
+        let Some(added) = fields.next() else { continue };
+        let Some(removed) = fields.next() else {
+            continue;
+        };
+        let Some(path) = fields.next() else { continue };
+        stats.insert(
+            path.to_string(),
+            ChangeStats {
+                additions: added.parse().ok(),
+                deletions: removed.parse().ok(),
+            },
+        );
+    }
+    Ok(stats)
 }
 
 pub fn branches(repo: &Path) -> Result<Vec<Branch>, String> {

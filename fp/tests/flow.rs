@@ -881,3 +881,93 @@ fn list_prints_projects_for_rex() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("alpha\talpha\tmain\t0\t"), "{stdout}");
 }
+
+#[test]
+fn help_prints_usage_without_opening_the_tui() {
+    let output = Command::new(env!("CARGO_BIN_EXE_fp"))
+        .arg("--help")
+        .output()
+        .expect("run fp --help");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("USAGE"), "{stdout}");
+    assert!(stdout.contains("--list"), "{stdout}");
+    assert!(stdout.contains("tab-separated"), "{stdout}");
+}
+
+fn fp_cli(root: &Path, args: &[&str]) -> String {
+    let output = Command::new(env!("CARGO_BIN_EXE_fp"))
+        .args(args)
+        .env("FP_ROOT", root)
+        .output()
+        .expect("run fp");
+    assert!(
+        output.status.success(),
+        "fp {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+#[test]
+fn agent_context_lists_changes_commits_and_stashes() {
+    let root = TempRoot::new("agent-context");
+    let repo = modified(root.path());
+    git(&repo, &["stash", "push", "-u", "-m", "wip"]);
+
+    let context = fp_cli(root.path(), &["context", repo.to_str().expect("repo path")]);
+    assert!(context.contains("\"branch\":\"main\""), "{context}");
+    assert!(context.contains("\"stashes\":[{"), "{context}");
+    assert!(context.contains("\"subject\":\"init\""), "{context}");
+    assert!(context.contains("\"clean\":true"), "{context}");
+
+    let listed = fp_cli(root.path(), &["--list", "--json"]);
+    assert!(listed.contains("\"label\":\"alpha\""), "{listed}");
+}
+
+#[test]
+fn agent_review_diff_log_and_refs_emit_json() {
+    let root = TempRoot::new("agent-git");
+    let repo = repo(root.path(), "alpha");
+    let base = git(&repo, &["rev-parse", "--abbrev-ref", "HEAD"])
+        .trim()
+        .to_string();
+    git(&repo, &["checkout", "-qb", "feature"]);
+    fs::write(repo.join("new.txt"), "new\n").expect("write new");
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "feature work"]);
+    git(&repo, &["checkout", "-q", &base]);
+    fs::write(repo.join("notes.txt"), "changed\n").expect("write notes");
+    git(&repo, &["add", "notes.txt"]);
+
+    let path = repo.to_str().expect("repo path");
+    let review = fp_cli(
+        root.path(),
+        &[
+            "review", path, "--base", &base, "--head", "feature", "--patch",
+        ],
+    );
+    assert!(review.contains("\"path\":\"new.txt\""), "{review}");
+    assert!(review.contains("\"status\":\"A\""), "{review}");
+    assert!(review.contains("\"additions\":1"), "{review}");
+    assert!(review.contains("\"patch\":\"diff --git"), "{review}");
+
+    let diff = fp_cli(
+        root.path(),
+        &["diff", path, "--staged", "--file", "notes.txt"],
+    );
+    assert!(diff.contains("\"staged_only\":true"), "{diff}");
+    assert!(diff.contains("\"path\":\"notes.txt\""), "{diff}");
+    assert!(diff.contains("\"patch\":\"diff --git"), "{diff}");
+
+    let log = fp_cli(root.path(), &["log", path, "-n", "1"]);
+    assert!(log.contains("\"subject\":\"init\""), "{log}");
+    assert!(log.contains("\"author\":\"Test\""), "{log}");
+
+    let branches = fp_cli(root.path(), &["branches", path]);
+    assert!(branches.contains("\"name\":\"feature\""), "{branches}");
+    assert!(branches.contains("\"current\":true"), "{branches}");
+
+    let stashes = fp_cli(root.path(), &["stashes", path]);
+    assert_eq!(stashes.trim(), "[]");
+}

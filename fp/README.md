@@ -12,6 +12,22 @@ cfg build-fp
 
 This downloads the pinned OpenTUI native archive into `~/.cache/fp` and builds `target/release/fp`. `bin/bin/fp` runs that binary and sets `FP_SESSION` to the sibling `bin/bin/fp-session` script.
 
+The binary has an agent-friendly CLI. Commands that inspect a repository emit JSON; `--list` defaults to TSV and emits JSON with `--json`.
+
+```sh
+fp --help
+fp --list [--json]
+fp context [path]
+fp review [path] [--base REF] [--head REF] [--file PATH] [--patch]
+fp diff [path] [--staged] [--file PATH]
+fp diff [path] --commit REV [--file PATH]
+fp log [path] [-n COUNT] [--branch REF]
+fp branches [path]
+fp stashes [path]
+```
+
+`path` defaults to `.` and can point anywhere inside a repository. `fp context` combines the branch, upstream, ahead/behind, default review base, changed files, stashes, and recent commits in one call. `fp review` uses the same default-base resolution as the TUI.
+
 ## Layout
 
 ```

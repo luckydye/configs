@@ -1,3 +1,5 @@
+mod cli;
+
 use fp::controller::Controller;
 use opentui::prelude::*;
 use std::path::PathBuf;
@@ -13,9 +15,19 @@ fn project_root() -> PathBuf {
 }
 
 fn main() -> Result<()> {
-    if std::env::args().nth(1).as_deref() == Some("--list") {
-        list_projects();
-        return Ok(());
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if !args.is_empty() {
+        return match cli::run(&args) {
+            Ok(()) => Ok(()),
+            Err(cli::CliError::Usage(message)) => {
+                eprintln!("fp: {message}\n\nRun `fp --help` for usage.");
+                std::process::exit(2);
+            }
+            Err(cli::CliError::Failure(message)) => {
+                eprintln!("fp: {message}");
+                std::process::exit(1);
+            }
+        };
     }
 
     let mut options = AppOptions::default()
@@ -30,24 +42,4 @@ fn main() -> Result<()> {
     app.run()?;
 
     Ok(())
-}
-
-fn list_projects() {
-    let mut projects = fp::state::scan(&project_root());
-    projects.sort_by(|a, b| {
-        b.last_commit
-            .cmp(&a.last_commit)
-            .then_with(|| a.label.cmp(&b.label))
-    });
-    for project in projects {
-        let field = |text: &str| text.replace(['\t', '\n', '\r'], " ");
-        println!(
-            "{}\t{}\t{}\t{}\t{}",
-            field(&project.path.to_string_lossy()),
-            field(&project.label),
-            field(project.branch()),
-            project.change_count(),
-            project.last_commit
-        );
-    }
 }
