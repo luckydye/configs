@@ -53,7 +53,7 @@ The filter is the single focus stop for the project list. It starts focused, typ
 
 The focused panel's section label turns blue, bold, and gets a `▌` marker.
 
-Diffs show line numbers and `+`/`-` signs and are syntax-highlighted with tree-sitter. Rust, JavaScript/TypeScript, Markdown, and Zig grammars are bundled; PHP is registered through `tree-sitter-php`. Selecting a commit shows its message, author, relative date, file count, and line totals above the diff. Its changed files replace the working-tree list, so each file in a multi-file commit can be inspected individually instead of only seeing the first file. Commit details and per-file diffs load off the UI thread after a short debounce, so moving through History stays responsive.
+Diffs show line numbers and `+`/`-` signs and are syntax-highlighted with tree-sitter. Rust, JavaScript/TypeScript, Markdown, and Zig grammars are bundled; PHP is registered through `tree-sitter-php`. Selecting a commit shows its message, author, relative date, file count, and line totals above the diff. Its changed files replace the working-tree list, so each file in a multi-file commit can be inspected individually instead of only seeing the first file. Commit details and per-file diffs load off the UI thread after a short debounce, so moving through History stays responsive. Commits, stashes, and pipeline states are cached in memory per project: revisiting a project shows them immediately while a refresh runs in the background.
 
 Projects are ordered by the newest commit on any local branch. A rule separates projects active in the last 14 days from older ones. `History` starts with the working tree, then stashes, then the last twenty commits on the current branch: the hash is colored by the branch that contains the commit, followed by the author's initials and the subject. Selecting a commit or stash previews its diff on the right; selecting `Working tree` shows the selected file's working diff again.
 
@@ -152,7 +152,7 @@ The History panel marks commits with their latest pipeline state:
 - `○` pending or created
 - `–` canceled, skipped, or manual
 
-Select a commit to see `CI #ID status` in the footer. Pipeline states load in the background for the selected project, so they never block the UI. If they cannot load, the footer shows the reason; the most common one is a missing `GITLAB_TOKEN`.
+Select a commit to see `CI #ID status` in the footer. Pipeline states load in the background for the selected project, so they never block the UI, and cached states appear immediately when revisiting a project. If they cannot load, the footer shows the reason; the most common one is a missing `GITLAB_TOKEN`.
 
 The CLI exposes the same data:
 

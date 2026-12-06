@@ -211,7 +211,7 @@ fn parse_remote(url: &str) -> Option<(String, String, String)> {
 
 fn curl_get(url: &str, token: &str) -> Result<Vec<u8>, String> {
     let config = format!(
-        "url = \"{}\"\nheader = \"PRIVATE-TOKEN: {}\"\nsilent\nshow-error\nfail-with-body\nconnect-timeout = 10\nmax-time = 120\n",
+        "url = \"{}\"\nheader = \"PRIVATE-TOKEN: {}\"\nsilent\nshow-error\nfail-with-body\ncompressed\nconnect-timeout = 5\nmax-time = 30\n",
         config_escape(url),
         config_escape(token)
     );

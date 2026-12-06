@@ -7,7 +7,7 @@ use crate::state::{
 use crate::ui::{self, Ui};
 use opentui::prelude::*;
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
@@ -152,6 +152,8 @@ fn build_preview_diff(repo: &Path, target: &HistoryTarget, file: &str) -> Result
     }
 }
 
+type HistoryCache = HashMap<PathBuf, (Vec<git::Commit>, Vec<git::Stash>)>;
+
 pub struct Controller {
     app: App,
     ui: Ui,
@@ -162,6 +164,8 @@ pub struct Controller {
     fetch_timer: RefCell<Option<TimerId>>,
     fetching: Rc<RefCell<HashSet<PathBuf>>>,
     ci_fetching: Rc<RefCell<HashSet<PathBuf>>>,
+    ci_cache: Rc<RefCell<HashMap<PathBuf, Vec<ci::Pipeline>>>>,
+    history_cache: Rc<RefCell<HistoryCache>>,
     launching: Rc<RefCell<HashSet<PathBuf>>>,
 }
 
@@ -184,6 +188,8 @@ impl Controller {
             fetch_timer: RefCell::new(None),
             fetching: Rc::new(RefCell::new(HashSet::new())),
             ci_fetching: Rc::new(RefCell::new(HashSet::new())),
+            ci_cache: Rc::new(RefCell::new(HashMap::new())),
+            history_cache: Rc::new(RefCell::new(HashMap::new())),
             launching: Rc::new(RefCell::new(HashSet::new())),
         });
         Self::bind(&controller);
@@ -835,6 +841,13 @@ impl Controller {
             state.preview_diff_loading = false;
             state.history_sel = 0;
             state.loading = true;
+            if let Some(path) = state.selected_project().map(|project| project.path.clone())
+                && let Some((commits, stashes)) = self.history_cache.borrow().get(&path).cloned()
+            {
+                state.commits = commits;
+                state.stashes = stashes;
+                state.clamp_history_sel();
+            }
         }
         self.sync();
         self.schedule_load(true);
@@ -1171,19 +1184,17 @@ impl Controller {
         }
         let proxy = self.app.proxy();
         let fetching = self.ci_fetching.clone();
-        let timer = self
-            .app
-            .set_timeout(Duration::from_millis(120), move |_cx| {
-                if !fetching.borrow_mut().insert(path.clone()) {
-                    return;
-                }
-                let path = path.clone();
-                std::thread::spawn(move || {
-                    let result = ci::Client::from_repo(&path)
-                        .and_then(|client| client.recent_pipelines(100));
-                    let _ = proxy.send(CiLoaded { path, result });
-                });
+        let timer = self.app.set_timeout(Duration::from_millis(20), move |_cx| {
+            if !fetching.borrow_mut().insert(path.clone()) {
+                return;
+            }
+            let path = path.clone();
+            std::thread::spawn(move || {
+                let result =
+                    ci::Client::from_repo(&path).and_then(|client| client.recent_pipelines(100));
+                let _ = proxy.send(CiLoaded { path, result });
             });
+        });
         *self.ci_timer.borrow_mut() = Some(timer);
     }
 
@@ -1200,6 +1211,9 @@ impl Controller {
         let mut state = self.state.borrow_mut();
         match &message.result {
             Ok(pipelines) => {
+                self.ci_cache
+                    .borrow_mut()
+                    .insert(message.path.clone(), pipelines.clone());
                 state.pipelines.clear();
                 state.ci_error = None;
                 for pipeline in pipelines {
@@ -1248,45 +1262,44 @@ impl Controller {
             self.schedule_ci(path.clone());
         }
         let proxy = self.app.proxy();
-        let timer = self
-            .app
-            .set_timeout(Duration::from_millis(120), move |_cx| {
-                std::thread::spawn(move || {
-                    let mut snapshot = None;
-                    let mut last_commit = None;
-                    let mut commits = None;
-                    let mut stashes = None;
-                    if project {
-                        snapshot = git::snapshot(&path).ok();
-                        last_commit = Some(git::last_commit(&path));
-                        commits = Some(git::commits(&path).unwrap_or_default());
-                        stashes = Some(git::stashes(&path).unwrap_or_default());
-                    }
-                    let key = file.as_ref().map(|file| (file.path.clone(), file.staged));
-                    let diff = file.as_ref().map(|file| git::diff(&path, file));
-                    let _ = proxy.send(Loaded {
-                        path,
-                        snapshot,
-                        last_commit,
-                        commits,
-                        stashes,
-                        file: key,
-                        diff,
-                        history,
-                    });
+        let timer = self.app.set_timeout(Duration::from_millis(40), move |_cx| {
+            std::thread::spawn(move || {
+                let (snapshot, last_commit, commits, stashes, diff) = std::thread::scope(|scope| {
+                    let snapshot = project.then(|| scope.spawn(|| git::snapshot(&path).ok()));
+                    let last_commit = project.then(|| scope.spawn(|| git::last_commit(&path)));
+                    let commits =
+                        project.then(|| scope.spawn(|| git::commits(&path).unwrap_or_default()));
+                    let stashes =
+                        project.then(|| scope.spawn(|| git::stashes(&path).unwrap_or_default()));
+                    let diff = file
+                        .as_ref()
+                        .map(|file| scope.spawn(|| git::diff(&path, file)));
+                    (
+                        snapshot.map(|handle| handle.join().expect("snapshot")),
+                        last_commit.map(|handle| handle.join().expect("last commit")),
+                        commits.map(|handle| handle.join().expect("commits")),
+                        stashes.map(|handle| handle.join().expect("stashes")),
+                        diff.map(|handle| handle.join().expect("diff")),
+                    )
+                });
+                let key = file.as_ref().map(|file| (file.path.clone(), file.staged));
+                let _ = proxy.send(Loaded {
+                    path,
+                    snapshot: snapshot.flatten(),
+                    last_commit,
+                    commits,
+                    stashes,
+                    file: key,
+                    diff,
+                    history,
                 });
             });
+        });
         *self.data_timer.borrow_mut() = Some(timer);
     }
 
     /// Fetch the selected project once it has been selected for two seconds.
     fn schedule_fetch(&self) {
-        if let Some(timer) = self.preview_timer.borrow_mut().take() {
-            self.app.cancel_timer(timer);
-        }
-        if let Some(timer) = self.ci_timer.borrow_mut().take() {
-            self.app.cancel_timer(timer);
-        }
         if let Some(timer) = self.fetch_timer.borrow_mut().take() {
             self.app.cancel_timer(timer);
         }
@@ -1317,6 +1330,11 @@ impl Controller {
     }
 
     fn apply_loaded(&self, loaded: &Loaded) {
+        if let (Some(commits), Some(stashes)) = (&loaded.commits, &loaded.stashes) {
+            self.history_cache
+                .borrow_mut()
+                .insert(loaded.path.clone(), (commits.clone(), stashes.clone()));
+        }
         let mut reschedule = false;
         {
             let mut state = self.state.borrow_mut();
