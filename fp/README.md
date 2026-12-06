@@ -49,7 +49,7 @@ fp ci log [path] --job ID_OR_NAME [--follow]
                                    a1b2c3d TH recent work
 ```
 
-The filter is the single focus stop for the project list. It starts focused, typing filters, and ↑/↓ move the list without leaving it. The list itself never takes focus; `tab` goes to the history list, then the changes panel. Clicking a project (or a review file) returns focus to the filter; clicking another panel focuses it.
+The filter is the single focus stop for the project list. It starts focused, typing filters, and ↑/↓ move the list without leaving it. The list itself never takes focus; `tab` goes to the branches panel, then the history list, then the changes panel. Clicking a project (or a review file) returns focus to the filter; clicking another panel focuses it.
 
 The focused panel's section label turns blue, bold, and gets a `▌` marker.
 
@@ -73,7 +73,7 @@ With the filter focused (the starting state):
 | `esc` | clear the filter |
 | `ctrl-f` / `ctrl-p` | fetch / pull the selected project |
 | `shift-p` | push the selected project |
-| `ctrl-o` | open the branches panel (selected branch's commits appear below) |
+| `ctrl-o` | focus the branches panel |
 | `ctrl-k` | command palette for the current panel |
 | `tab` | focus the history list (again for changes) |
 | `ctrl-c` | quit |
@@ -101,7 +101,7 @@ With the changes or diff panel focused:
 | `space` | stage or unstage the selected file, or the selected directory |
 | `d` | discard the selected file (asks first) |
 | `c` / `C` | commit / amend with a typed message |
-| `b` | branch panel; enter checks out, `v` reviews the branch |
+| `b` | focus the branches panel; enter checks out, `v` reviews the branch |
 | `S` | stash everything, including untracked files |
 | `f` / `p` / `P` | fetch / pull / push |
 | `:` | command palette |
@@ -111,13 +111,13 @@ With the changes or diff panel focused:
 
 The working tree is the first entry in the History panel, followed by stashes and commits. Select an entry to preview its diff on the right, or go back to `Working tree` to see the selected file's diff. Commit and stash diffs show the file path first in the diff title, followed by the commit hash or stash reference. Stashes are selectable: focus the list with `tab`, move with `j`/`k`, and use `ctrl-k` for the selected stash's actions. The palette only shows stash actions for that selection, not every stash.
 
-Opening the branches panel replaces the project list with local branches. The selected branch's recent commits appear below it in the `Commits` list, filling the available height, so you can inspect a branch before checking it out or reviewing it.
+Branches sit in a panel directly above History, showing at most four rows and scrolling with `j`/`k`. Selecting a branch shows its commits in History below; the checked-out branch also includes the working tree and stashes. Press `v` from the branches panel or the filter to review the selected branch.
 
 The palette lists only actions for the focused panel and the current selection, for example `stage notes.txt`, `stage src/`, `checkout feature`, or `pop stash@{0}`. Type to filter it, ↑/↓ to move, enter to run, esc to close.
 
 ## Reviewing a PR
 
-From the filter, press `ctrl-o` to open the branches panel, select a feature branch, and press `v`. fp compares it against the default branch (`origin/HEAD`, otherwise `main`, `develop`, or `master`) and switches to a read-only review view: changed files as a compacted tree on the left, the full diff on the right. Selecting a directory previews its first changed file.
+Select a feature branch in the branches panel and press `v` (from the panel or filter). fp compares it against the default branch (`origin/HEAD`, otherwise `main`, `develop`, or `master`) and switches to a read-only review view: changed files as a compacted tree on the left, the full diff on the right. Selecting a directory previews its first changed file.
 
 Type to filter files, ↑/↓ to move, `tab` to focus the diff, and `esc` to go back to the branches panel. `ctrl-k` offers reload review and exit review.
 

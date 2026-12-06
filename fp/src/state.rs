@@ -7,7 +7,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Nav {
     Projects,
-    Branches,
     Review,
 }
 
@@ -236,7 +235,7 @@ pub enum PaletteContext {
 
 /// Rows shown in the combined stashes and commits panel.
 pub const HISTORY_ROWS: usize = 50;
-pub const PROJECT_HISTORY_ROWS: usize = 24;
+pub const PROJECT_HISTORY_ROWS: usize = 18;
 
 pub struct PaletteEntry {
     pub action: PaletteAction,
@@ -506,9 +505,28 @@ impl State {
         self.visible.get(self.project_sel).copied()
     }
 
-    /// The working tree entry is always first, followed by stashes and commits.
+    pub fn branch_current(&self) -> bool {
+        self.branches
+            .get(self.branch_sel)
+            .map(|branch| branch.current)
+            .unwrap_or(true)
+    }
+
+    pub fn history_commits(&self) -> &[Commit] {
+        if self.branch_current() {
+            &self.commits
+        } else {
+            &self.branch_commits
+        }
+    }
+
+    /// The working tree entry is first only on the checked-out branch.
     pub fn history_len(&self) -> usize {
-        1 + self.stashes.len() + self.commits.len()
+        if self.branch_current() {
+            1 + self.stashes.len() + self.commits.len()
+        } else {
+            self.branch_commits.len()
+        }
     }
 
     pub fn clamp_history_sel(&mut self) {
@@ -532,10 +550,16 @@ impl State {
     }
 
     pub fn working_tree_selected(&self) -> bool {
-        self.history_sel == 0
+        self.branch_current() && self.history_sel == 0
     }
 
     pub fn history_target(&self) -> Option<HistoryTarget> {
+        if !self.branch_current() {
+            return self
+                .branch_commits
+                .get(self.history_sel)
+                .map(|commit| HistoryTarget::Commit(commit.hash.clone()));
+        }
         match self.history_sel {
             0 => Some(HistoryTarget::WorkingTree),
             index => {
@@ -552,6 +576,9 @@ impl State {
     }
 
     pub fn selected_stash(&self) -> Option<(usize, &Stash)> {
+        if !self.branch_current() {
+            return None;
+        }
         let index = self.history_sel.checked_sub(1)?;
         if index < self.stashes.len() && self.history_sel < self.history_len() {
             Some((index, &self.stashes[index]))
@@ -570,6 +597,9 @@ impl State {
     }
 
     pub fn selected_commit(&self) -> Option<&Commit> {
+        if !self.branch_current() {
+            return self.branch_commits.get(self.history_sel);
+        }
         let index = self
             .history_sel
             .checked_sub(1)?

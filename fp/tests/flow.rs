@@ -115,6 +115,7 @@ fn stage_then_unstage_a_file() {
 
     app.press("tab");
     app.press("tab");
+    app.press("tab");
     app.press("down");
     app.press("space");
     assert!(git(&repo, &["diff", "--cached", "--name-only"]).contains("notes.txt"));
@@ -158,7 +159,8 @@ fn filter_narrows_projects_and_branch_panel_toggles() {
     app.press("tab");
     app.press("tab");
     app.press("b");
-    assert!(matches!(state.borrow().nav, Nav::Branches));
+    assert!(matches!(state.borrow().nav, Nav::Projects));
+    assert!(!state.borrow().branches.is_empty());
     app.press("esc");
     assert!(matches!(state.borrow().nav, Nav::Projects));
 }
@@ -169,6 +171,7 @@ fn discard_asks_before_touching_the_worktree() {
     let repo = modified(root.path());
     let (app, _controller) = app_for(root.path());
 
+    app.press("tab");
     app.press("tab");
     app.press("tab");
     app.press("down");
@@ -196,6 +199,7 @@ fn stash_all_then_pop() {
     let repo = modified(root.path());
     let (app, _controller) = app_for(root.path());
 
+    app.press("tab");
     app.press("tab");
     app.press("S");
     assert!(git(&repo, &["stash", "list"]).contains("stash@{0}"));
@@ -265,6 +269,7 @@ fn enter_starts_the_session_without_leaving_the_tui() {
     let (app, _controller) = app_for(root.path());
     app.press("down");
     app.press("tab");
+    app.press("tab");
     app.press("enter");
 
     assert!(!app.is_quitting());
@@ -315,6 +320,7 @@ fn palette_shows_actions_for_the_focused_panel_and_runs_one() {
     let repo = modified(root.path());
     let (app, controller) = app_for(root.path());
 
+    app.press("tab");
     app.press("tab");
     app.press("tab");
     app.press("down");
@@ -504,6 +510,7 @@ fn history_selects_stashes_and_commits() {
     let (app, controller) = app_for(root.path());
 
     app.press("tab");
+    app.press("tab");
     {
         let state = controller.state();
         let state = state.borrow();
@@ -649,7 +656,8 @@ fn review_branch_shows_the_pr_diff() {
     }
 
     app.press("esc");
-    assert!(matches!(controller.state().borrow().nav, Nav::Branches));
+    assert!(matches!(controller.state().borrow().nav, Nav::Projects));
+    assert!(!controller.state().borrow().branches.is_empty());
 }
 
 #[test]
@@ -677,7 +685,8 @@ fn ctrl_o_opens_branches_from_the_filter() {
     let (app, controller) = app_for(root.path());
 
     app.press("ctrl+o");
-    assert!(matches!(controller.state().borrow().nav, Nav::Branches));
+    assert!(matches!(controller.state().borrow().nav, Nav::Projects));
+    assert!(!controller.state().borrow().branches.is_empty());
     assert!(app.render().text().contains("Branches"));
 }
 
@@ -719,6 +728,7 @@ fn history_shows_commit_diff_when_not_on_the_working_tree() {
     assert!(screen.contains("Working tree"), "{screen}");
     assert!(screen.contains("new"), "{screen}");
 
+    app.press("tab");
     app.press("tab");
     app.press("down");
     settle_preview(&app, &controller);
@@ -819,7 +829,7 @@ fn branches_show_the_selected_branch_commits() {
         app.press(key);
     }
     let screen = app.render().text();
-    assert!(screen.contains("Commits"), "{screen}");
+    assert!(screen.contains("History"), "{screen}");
     assert!(screen.contains("feature work"), "{screen}");
 }
 
@@ -873,6 +883,9 @@ fn focus_marker_follows_the_focused_pane() {
 
     let screen = app.render().text();
     assert!(screen.contains("▌ Projects"), "{screen}");
+    app.press("tab");
+    let screen = app.render().text();
+    assert!(screen.contains("▌ Branches"), "{screen}");
     app.press("tab");
     let screen = app.render().text();
     assert!(screen.contains("▌ History"), "{screen}");
@@ -1009,6 +1022,7 @@ fn history_shows_pipeline_state_for_commits() {
     );
 
     app.press("tab");
+    app.press("tab");
     let screen = app.render().text();
     let line = screen
         .lines()
@@ -1046,6 +1060,7 @@ fn commit_preview_shows_message_stats_and_each_file() {
 
     let (app, controller) = app_for(root.path());
     app.press("tab");
+    app.press("tab");
     app.press("down");
     settle_preview(&app, &controller);
     let screen = app.render().text();
@@ -1073,6 +1088,7 @@ fn history_loads_more_commits_when_scrolling_past_twenty() {
     }
 
     let (app, controller) = app_for(root.path());
+    app.press("tab");
     app.press("tab");
     for _ in 0..52 {
         app.press("down");
@@ -1113,4 +1129,40 @@ fn staging_a_file_does_not_reorder_the_change_tree() {
     app.press("space");
 
     assert_eq!(before, paths(&controller));
+}
+
+#[test]
+fn branches_panel_shows_four_rows_and_scrolls() {
+    let root = TempRoot::new("branch-panel");
+    let repo = repo(root.path(), "alpha");
+    for name in ["feature", "one", "two", "three", "four"] {
+        git(&repo, &["branch", name]);
+    }
+
+    let (app, controller) = app_for(root.path());
+    app.press("ctrl+o");
+    let screen = app.render().text();
+    let start = screen
+        .lines()
+        .position(|line| line.contains("▌ Branches"))
+        .expect("branches label");
+    let end = screen
+        .lines()
+        .position(|line| line.contains("History"))
+        .expect("history label");
+    assert!(end > start);
+    assert!(end - start <= 6, "{screen}");
+
+    let count = controller.state().borrow().branches.len();
+    for _ in 0..count.saturating_sub(1) {
+        app.press("down");
+    }
+    assert_eq!(
+        controller.state().borrow().branch_sel,
+        count.saturating_sub(1)
+    );
+
+    app.press("esc");
+    app.press("v");
+    assert!(matches!(controller.state().borrow().nav, Nav::Review));
 }

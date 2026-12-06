@@ -22,6 +22,7 @@ pub struct Loaded {
     pub last_commit: Option<i64>,
     pub commits: Option<Vec<git::Commit>>,
     pub stashes: Option<Vec<git::Stash>>,
+    pub branches: Option<Vec<git::Branch>>,
     pub file: Option<(String, bool)>,
     pub diff: Option<Result<String, String>>,
     pub history: Option<HistoryTarget>,
@@ -61,6 +62,7 @@ pub struct CiTraceLoaded {
 
 pub struct MoreCommitsLoaded {
     pub path: PathBuf,
+    pub revision: String,
     pub result: Result<Vec<git::Commit>, String>,
 }
 
@@ -684,6 +686,11 @@ impl Controller {
                 cx.stop_propagation();
                 return;
             }
+            if key.matches("v") {
+                self.start_review();
+                cx.stop_propagation();
+                return;
+            }
             if key.matches("ctrl+f") {
                 self.run_project_action(git::fetch, "fetch");
                 cx.stop_propagation();
@@ -755,9 +762,16 @@ impl Controller {
         };
         let nav = self.state.borrow().nav;
         match nav {
-            Nav::Projects => self.ui.projects.perform(action),
-            Nav::Branches => self.ui.branches.perform(action),
-            Nav::Review => self.ui.review.perform(action),
+            Nav::Projects => {
+                if self.branches_focused() {
+                    self.ui.branches.perform(action);
+                } else {
+                    self.ui.projects.perform(action);
+                }
+            }
+            Nav::Review => {
+                self.ui.review.perform(action);
+            }
         };
         cx.stop_propagation();
     }
@@ -776,6 +790,12 @@ impl Controller {
         self.app
             .focused()
             .is_some_and(|focused| focused.is(&self.ui.commits_view))
+    }
+
+    fn branches_focused(&self) -> bool {
+        self.app
+            .focused()
+            .is_some_and(|focused| focused.is(&self.ui.branches))
     }
 
     fn select_history(&self, index: usize) {
@@ -880,6 +900,9 @@ impl Controller {
             state.diff.clear();
             state.diff_label.clear();
             state.commits.clear();
+            state.branch_commits.clear();
+            state.branches.clear();
+            state.branch_sel = 0;
             state.pipelines.clear();
             state.ci_error = None;
             state.ci_log = None;
@@ -1475,23 +1498,33 @@ impl Controller {
             let Some(project) = state.selected_project() else {
                 return;
             };
-            if state.commits.len() < HISTORY_BATCH {
-                return;
-            }
             let Some(commit) = state.selected_commit() else {
                 return;
             };
-            let index = state
-                .commits
+            let current = state.branch_current();
+            let commits = state.history_commits();
+            if commits.len() < if current { HISTORY_BATCH } else { 50 } {
+                return;
+            }
+            let index = commits
                 .iter()
                 .position(|candidate| candidate.sha == commit.sha)
                 .unwrap_or(0);
-            if index + 10 < state.commits.len() {
+            if index + 10 < commits.len() {
                 return;
             }
-            (project.path.clone(), state.commits.len() + 40)
+            let revision = if current {
+                "HEAD".to_string()
+            } else {
+                state
+                    .branches
+                    .get(state.branch_sel)
+                    .map(|branch| branch.name.clone())
+                    .unwrap_or_else(|| "HEAD".to_string())
+            };
+            (project.path.clone(), revision, commits.len() + 40)
         };
-        let (path, limit) = target;
+        let (path, revision, limit) = target;
         if !self.loading_commits.borrow_mut().insert(path.clone()) {
             return;
         }
@@ -1499,8 +1532,12 @@ impl Controller {
         self.sync();
         let proxy = self.app.proxy();
         std::thread::spawn(move || {
-            let result = git::commits_limit(&path, "HEAD", limit);
-            let _ = proxy.send(MoreCommitsLoaded { path, result });
+            let result = git::commits_limit(&path, &revision, limit);
+            let _ = proxy.send(MoreCommitsLoaded {
+                path,
+                revision,
+                result,
+            });
         });
     }
 
@@ -1519,14 +1556,32 @@ impl Controller {
             return;
         };
         let mut state = self.state.borrow_mut();
-        state.commits = commits.clone();
+        let current = state.branch_current();
+        let revision_matches = if current {
+            message.revision == "HEAD"
+        } else {
+            state
+                .branches
+                .get(state.branch_sel)
+                .is_some_and(|branch| branch.name == message.revision)
+        };
+        if !revision_matches {
+            return;
+        }
+        if current {
+            state.commits = commits.clone();
+        } else {
+            state.branch_commits = commits.clone();
+        }
         state.clamp_history_sel();
         state.reveal_history();
         let stashes = state.stashes.clone();
         drop(state);
-        self.history_cache
-            .borrow_mut()
-            .insert(message.path.clone(), (commits.clone(), stashes));
+        if current {
+            self.history_cache
+                .borrow_mut()
+                .insert(message.path.clone(), (commits.clone(), stashes));
+        }
         self.sync();
         self.maybe_load_more_commits();
     }
@@ -1561,27 +1616,31 @@ impl Controller {
         let proxy = self.app.proxy();
         let timer = self.app.set_timeout(Duration::from_millis(40), move |_cx| {
             std::thread::spawn(move || {
-                let (snapshot, last_commit, commits, stashes, diff) = std::thread::scope(|scope| {
-                    let snapshot = project.then(|| scope.spawn(|| git::snapshot(&path).ok()));
-                    let last_commit = project.then(|| scope.spawn(|| git::last_commit(&path)));
-                    let commits = project.then(|| {
-                        scope.spawn(|| {
-                            git::commits_limit(&path, "HEAD", HISTORY_BATCH).unwrap_or_default()
-                        })
+                let (snapshot, last_commit, commits, stashes, branches, diff) =
+                    std::thread::scope(|scope| {
+                        let snapshot = project.then(|| scope.spawn(|| git::snapshot(&path).ok()));
+                        let last_commit = project.then(|| scope.spawn(|| git::last_commit(&path)));
+                        let commits = project.then(|| {
+                            scope.spawn(|| {
+                                git::commits_limit(&path, "HEAD", HISTORY_BATCH).unwrap_or_default()
+                            })
+                        });
+                        let stashes = project
+                            .then(|| scope.spawn(|| git::stashes(&path).unwrap_or_default()));
+                        let branches = project
+                            .then(|| scope.spawn(|| git::branches(&path).unwrap_or_default()));
+                        let diff = file
+                            .as_ref()
+                            .map(|file| scope.spawn(|| git::diff(&path, file)));
+                        (
+                            snapshot.map(|handle| handle.join().expect("snapshot")),
+                            last_commit.map(|handle| handle.join().expect("last commit")),
+                            commits.map(|handle| handle.join().expect("commits")),
+                            stashes.map(|handle| handle.join().expect("stashes")),
+                            branches.map(|handle| handle.join().expect("branches")),
+                            diff.map(|handle| handle.join().expect("diff")),
+                        )
                     });
-                    let stashes =
-                        project.then(|| scope.spawn(|| git::stashes(&path).unwrap_or_default()));
-                    let diff = file
-                        .as_ref()
-                        .map(|file| scope.spawn(|| git::diff(&path, file)));
-                    (
-                        snapshot.map(|handle| handle.join().expect("snapshot")),
-                        last_commit.map(|handle| handle.join().expect("last commit")),
-                        commits.map(|handle| handle.join().expect("commits")),
-                        stashes.map(|handle| handle.join().expect("stashes")),
-                        diff.map(|handle| handle.join().expect("diff")),
-                    )
-                });
                 let key = file.as_ref().map(|file| (file.path.clone(), file.staged));
                 let _ = proxy.send(Loaded {
                     path,
@@ -1589,6 +1648,7 @@ impl Controller {
                     last_commit,
                     commits,
                     stashes,
+                    branches,
                     file: key,
                     diff,
                     history,
@@ -1689,6 +1749,17 @@ impl Controller {
                 }
                 if let Some(stashes) = &loaded.stashes {
                     state.stashes = stashes.clone();
+                }
+                if let Some(branches) = &loaded.branches {
+                    let selected = state
+                        .branches
+                        .get(state.branch_sel)
+                        .map(|branch| branch.name.clone());
+                    state.branches = branches.clone();
+                    state.branch_sel = selected
+                        .and_then(|name| branches.iter().position(|branch| branch.name == name))
+                        .or_else(|| branches.iter().position(|branch| branch.current))
+                        .unwrap_or(0);
                 }
                 state.clamp_history_sel();
                 let current = state.history_target();
@@ -1860,8 +1931,13 @@ impl Controller {
     fn activate_nav(self: &Rc<Self>) {
         let nav = self.state.borrow().nav;
         match nav {
-            Nav::Projects => self.launch(),
-            Nav::Branches => self.checkout_selected(),
+            Nav::Projects => {
+                if self.branches_focused() {
+                    self.checkout_selected();
+                } else {
+                    self.launch();
+                }
+            }
             Nav::Review => {
                 self.ui.diff.code_views().0.focus();
                 self.sync();
@@ -2053,35 +2129,55 @@ impl Controller {
         let Some(repo) = self.current_repo() else {
             return;
         };
-        match git::branches(&repo) {
-            Ok(branches) => {
-                let selected = branches
-                    .iter()
-                    .position(|branch| branch.current)
-                    .unwrap_or(0);
-                let mut state = self.state.borrow_mut();
-                state.branches = branches;
-                state.branch_sel = selected;
-                state.nav = Nav::Branches;
-            }
-            Err(error) => {
-                self.report(error, true);
-                return;
+        if self.state.borrow().branches.is_empty() {
+            match git::branches(&repo) {
+                Ok(branches) => {
+                    let selected = branches
+                        .iter()
+                        .position(|branch| branch.current)
+                        .unwrap_or(0);
+                    let mut state = self.state.borrow_mut();
+                    state.branches = branches;
+                    state.branch_sel = selected;
+                }
+                Err(error) => {
+                    self.report(error, true);
+                    return;
+                }
             }
         }
-        self.load_branch_commits();
-        self.sync();
         self.ui.branches.focus();
         self.sync();
     }
 
     fn select_branch(&self, index: usize) {
-        if self.state.borrow().branches.get(index).is_none() {
-            return;
+        let current = {
+            let state = self.state.borrow();
+            let Some(branch) = state.branches.get(index) else {
+                return;
+            };
+            branch.current
+        };
+        {
+            let mut state = self.state.borrow_mut();
+            state.branch_sel = index;
+            state.history_sel = 0;
+            state.history_offset = 0;
+            state.ci_log = None;
+            state.ci_jobs.clear();
+            state.preview = None;
+            state.preview_loading = false;
+            state.preview_diff_loading = false;
+            if current {
+                state.branch_commits.clear();
+            }
         }
-        self.state.borrow_mut().branch_sel = index;
-        self.load_branch_commits();
+        if !current {
+            self.load_branch_commits();
+        }
+        self.state.borrow_mut().clamp_history_sel();
         self.sync();
+        self.schedule_preview();
     }
 
     fn load_branch_commits(&self) {
@@ -2190,7 +2286,7 @@ impl Controller {
         {
             let mut state = self.state.borrow_mut();
             state.review = None;
-            state.nav = Nav::Branches;
+            state.nav = Nav::Projects;
             state.filter.clear();
         }
         self.ui.filter.set_value("");
@@ -2620,6 +2716,7 @@ impl Controller {
         }
 
         if self.state.borrow().nav == Nav::Projects
+            && !self.branches_focused()
             && (key.matches("enter") || key.matches("linefeed"))
         {
             self.launch();
@@ -2666,6 +2763,8 @@ impl Controller {
                     self.open_commit(true);
                 } else if key.matches("b") {
                     self.open_branches();
+                } else if key.matches("v") {
+                    self.start_review();
                 } else if key.matches("S") {
                     self.stash_push();
                 } else if key.matches("f") {
@@ -2675,27 +2774,19 @@ impl Controller {
                 } else if key.matches("P") {
                     self.run_project_action(git::push, "push");
                 } else if key.matches("esc") {
-                    let filter_focused = self
-                        .app
-                        .focused()
-                        .is_some_and(|focused| focused.is(&self.ui.filter));
-                    if filter_focused {
-                        self.ui.filter.set_value("");
-                        self.set_filter(String::new());
+                    if self.branches_focused() {
+                        self.ui.filter.focus();
+                        self.sync();
+                    } else {
+                        let filter_focused = self
+                            .app
+                            .focused()
+                            .is_some_and(|focused| focused.is(&self.ui.filter));
+                        if filter_focused {
+                            self.ui.filter.set_value("");
+                            self.set_filter(String::new());
+                        }
                     }
-                }
-            }
-            Nav::Branches => {
-                if key.matches("b") || key.matches("esc") {
-                    self.close_nav();
-                } else if key.matches("f") {
-                    self.run_project_action(git::fetch, "fetch");
-                } else if key.matches("p") {
-                    self.run_project_action(git::pull, "pull");
-                } else if key.matches("P") {
-                    self.run_project_action(git::push, "push");
-                } else if key.matches("v") {
-                    self.start_review();
                 }
             }
             Nav::Review => {
