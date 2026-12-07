@@ -271,6 +271,8 @@ Append the verdict and findings to `$RUN/$A.md` under `## Review`:
 git -C "$WT" switch -C "ticket/$ID" "$REF"
 ```
 
+The pull puts the round's commits in `refs/remotes/<vm>/…`, not on `ticket/<ID>`. Move the branch before every further round, including screenshot-only ones, and pass the tip as the fourth dispatch argument (`dispatch.sh ID A LIMIT SHA`) so a stale branch fails fast with exit 8.
+
 Append a `## Round 2` section to `$JOB/prompt.md` listing only the findings, with "change nothing else, add a new commit on top". Dispatch again with `A=a2`. The prompt keeps the original goal and criteria, so both the worker and your next review still see the intent.
 
 ### 5.6 Hand off and clean up
@@ -361,6 +363,7 @@ UI tickets always list screenshots: one per state that the acceptance criteria o
 
 | Observation | Action |
 | --- | --- |
+| Branch tip is not the expected commit (exit 8) | The seed would omit the previous round. Move the branch (`git -C "$WT" switch -C "ticket/$ID" "$REF"`) and re-dispatch. |
 | `OPENCODE_API_KEY` unset (exit 9) | Nothing was created. Blocker: the human exports the key in the planner's environment. |
 | Boot fails (exit 10) | Stop the VM if it exists; retry once with a new name. |
 | Quota (429) or auth (401) in the log | Pull and stop. Pause the queue and tell the human; this does not count as an attempt. |

@@ -100,7 +100,7 @@ With the changes or diff panel focused:
 | `space` | stage or unstage the selected file, or the selected directory |
 | `d` | discard the selected file (asks first) |
 | `c` / `C` | commit / amend with a typed message |
-| `b` | focus the branches panel; enter checks out, `ctrl-v` reviews the branch |
+| `b` | focus the branches panel; `space` checks out, `ctrl-v` reviews the branch |
 | `S` | stash everything, including untracked files |
 | `f` / `p` / `P` | fetch / pull / push |
 | `!` | type a shell command to run in the selected project |

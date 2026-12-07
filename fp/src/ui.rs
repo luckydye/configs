@@ -1098,7 +1098,7 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
     {
         " j/k scroll · esc close log".to_string()
     } else if branches_focused && state.confirm.is_none() && state.prompt.is_none() {
-        " j/k move · enter checkout · ctrl-v review · esc filter".to_string()
+        " j/k move · space checkout · ctrl-v review · esc filter".to_string()
     } else if state.preview_active() {
         " j/k move · tab diff · esc back to history · read-only commit".to_string()
     } else {

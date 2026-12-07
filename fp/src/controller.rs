@@ -262,12 +262,6 @@ impl Controller {
         let c = controller.clone();
         controller
             .ui
-            .branches
-            .on_select(move |_cx, _index| c.checkout_selected());
-
-        let c = controller.clone();
-        controller
-            .ui
             .review
             .on_change(move |_cx, index| c.select_review(index));
 
@@ -2856,7 +2850,11 @@ impl Controller {
         match nav {
             Nav::Projects => {
                 if key.matches("space") {
-                    self.toggle_stage();
+                    if self.branches_focused() {
+                        self.checkout_selected();
+                    } else {
+                        self.toggle_stage();
+                    }
                 } else if key.matches("d") {
                     self.ask_discard();
                 } else if key.matches("c") {

@@ -245,7 +245,7 @@ fn branch_panel_checks_out_the_selected_branch() {
     for _ in 0..current.abs_diff(feature) {
         app.press(key);
     }
-    app.press("enter");
+    app.press("space");
 
     assert_eq!(git(&repo, &["branch", "--show-current"]).trim(), "feature");
 }
