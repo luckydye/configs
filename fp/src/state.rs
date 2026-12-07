@@ -181,7 +181,10 @@ impl Review {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Prompt {
     /// `amend` keeps the previous message when the input is left empty.
-    Commit { amend: bool },
+    Commit {
+        amend: bool,
+    },
+    Command,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

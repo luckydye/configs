@@ -612,7 +612,7 @@ fn review_branch_shows_the_pr_diff() {
     git(&repo, &["checkout", "-q", &base]);
 
     let (app, controller) = app_for(root.path());
-    app.press("ctrl+o");
+    app.press("tab");
 
     let (current, feature) = {
         let state = controller.state();
@@ -679,12 +679,12 @@ fn clicking_a_project_focuses_the_filter() {
 }
 
 #[test]
-fn ctrl_o_opens_branches_from_the_filter() {
+fn tab_focuses_the_branches_panel() {
     let root = TempRoot::new("branches-shortcut");
     repo(root.path(), "alpha");
     let (app, controller) = app_for(root.path());
 
-    app.press("ctrl+o");
+    app.press("tab");
     assert!(matches!(controller.state().borrow().nav, Nav::Projects));
     assert!(!controller.state().borrow().branches.is_empty());
     assert!(app.render().text().contains("Branches"));
@@ -760,7 +760,7 @@ fn review_files_use_a_compacted_tree() {
     git(&repo, &["checkout", "-q", &base]);
 
     let (app, controller) = app_for(root.path());
-    app.press("ctrl+o");
+    app.press("tab");
     let (current, feature) = {
         let state = controller.state();
         let state = state.borrow();
@@ -800,7 +800,7 @@ fn branches_show_the_selected_branch_commits() {
     git(&repo, &["checkout", "-q", "main"]);
 
     let (app, controller) = app_for(root.path());
-    app.press("ctrl+o");
+    app.press("tab");
     let (current, feature) = {
         let state = controller.state();
         let state = state.borrow();
@@ -851,7 +851,7 @@ fn branch_commits_show_more_than_ten() {
     git(&repo, &["checkout", "-q", "main"]);
 
     let (app, controller) = app_for(root.path());
-    app.press("ctrl+o");
+    app.press("tab");
     let (current, feature) = {
         let state = controller.state();
         let state = state.borrow();
@@ -1150,7 +1150,7 @@ fn branches_panel_shows_four_rows_and_scrolls() {
     }
 
     let (app, controller) = app_for(root.path());
-    app.press("ctrl+o");
+    app.press("tab");
     let screen = app.render().text();
     let start = screen
         .lines()
@@ -1186,4 +1186,20 @@ fn typing_v_in_the_filter_does_not_start_review() {
     app.type_text("v");
     assert_eq!(controller.state().borrow().filter, "v");
     assert!(matches!(controller.state().borrow().nav, Nav::Projects));
+}
+
+#[test]
+fn bang_runs_a_command_in_the_project_directory() {
+    let root = TempRoot::new("bang-command");
+    let repo = modified(root.path());
+    let (app, _controller) = app_for(root.path());
+
+    app.press("!");
+    app.type_text("printf ran > made.txt");
+    app.press("enter");
+
+    assert_eq!(
+        fs::read_to_string(repo.join("made.txt")).expect("read command output"),
+        "ran"
+    );
 }

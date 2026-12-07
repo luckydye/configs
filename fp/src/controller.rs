@@ -9,6 +9,7 @@ use opentui::prelude::*;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -308,6 +309,12 @@ impl Controller {
             .ui
             .commit
             .on_submit(move |_cx, text| c.commit(text));
+
+        let c = controller.clone();
+        controller
+            .ui
+            .command
+            .on_submit(move |_cx, text| c.run_command(text));
 
         let c = controller.clone();
         controller
@@ -692,13 +699,13 @@ impl Controller {
             return;
         }
         if self.filter_focused() {
-            if key.matches("ctrl+o") {
-                self.open_branches();
+            if key.matches("ctrl+v") {
+                self.start_review();
                 cx.stop_propagation();
                 return;
             }
-            if key.matches("ctrl+v") {
-                self.start_review();
+            if key.code == KeyCode::Char('!') {
+                self.open_command();
                 cx.stop_propagation();
                 return;
             }
@@ -2027,11 +2034,52 @@ impl Controller {
         self.ui.commit.focus();
     }
 
+    fn open_command(&self) {
+        if self.current_repo().is_none() {
+            return;
+        }
+        self.state.borrow_mut().prompt = Some(Prompt::Command);
+        self.ui.command.set_value("");
+        self.sync();
+        self.ui.command.focus();
+    }
+
     fn close_prompt(&self) {
         self.state.borrow_mut().prompt = None;
         self.sync();
         self.ui.files.focus();
         self.sync();
+    }
+
+    fn run_command(self: &Rc<Self>, text: &str) {
+        if !matches!(self.state.borrow().prompt, Some(Prompt::Command)) {
+            return;
+        }
+        let command = text.trim().to_string();
+        if command.is_empty() {
+            self.close_prompt();
+            return;
+        }
+        let Some(repo) = self.current_repo() else {
+            self.close_prompt();
+            return;
+        };
+        self.close_prompt();
+        self.suspend(move |controller| {
+            let shell = std::env::var("SHELL").unwrap_or_else(|_| "sh".to_string());
+            let status = Command::new(shell)
+                .arg("-c")
+                .arg(&command)
+                .current_dir(&repo)
+                .status();
+            let (text, error) = match status {
+                Ok(status) if status.success() => ("command finished".to_string(), false),
+                Ok(status) => (format!("command failed: {status}"), true),
+                Err(error) => (format!("command failed: {error}"), true),
+            };
+            controller.state.borrow_mut().message(text, error);
+            controller.refresh_path(&repo, None);
+        });
     }
 
     fn commit(self: &Rc<Self>, text: &str) {
@@ -2711,6 +2759,15 @@ impl Controller {
         self.load_commits();
         if let Some(path) = self.current_repo() {
             self.load_stashes(&path);
+            if let Ok(branches) = git::branches(&path) {
+                let selected = branches
+                    .iter()
+                    .position(|branch| branch.current)
+                    .unwrap_or(0);
+                let mut state = self.state.borrow_mut();
+                state.branches = branches;
+                state.branch_sel = selected;
+            }
         }
         self.state.borrow_mut().clamp_history_sel();
         self.state.borrow_mut().loading = false;
@@ -2808,6 +2865,8 @@ impl Controller {
                     self.open_commit(true);
                 } else if key.matches("b") {
                     self.open_branches();
+                } else if key.code == KeyCode::Char('!') {
+                    self.open_command();
                 } else if key.matches("ctrl+v") {
                     self.start_review();
                 } else if key.matches("S") {

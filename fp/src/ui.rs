@@ -92,6 +92,8 @@ pub struct Ui {
     pub confirm_text: Text,
     pub commit: Input,
     pub commit_row: View,
+    pub command: Input,
+    pub command_row: View,
     pub scrim: Custom<Scrim>,
     pub palette: View,
     pub palette_label: Text,
@@ -252,6 +254,14 @@ pub fn build(app: &App) -> Ui {
         .child(&commit)
         .visible(false);
     root.add(&commit_row);
+    let command = Input::new(app).placeholder("command in project").grow(1.0);
+    let command_row = View::new(app)
+        .row()
+        .padding_x(2)
+        .height(1)
+        .child(&command)
+        .visible(false);
+    root.add(&command_row);
 
     root.add(&Text::new(app, "").height(1));
     let hint = Text::new(app, "")
@@ -343,6 +353,8 @@ pub fn build(app: &App) -> Ui {
         confirm_text,
         commit,
         commit_row,
+        command,
+        command_row,
         scrim,
         palette,
         palette_label,
@@ -1047,8 +1059,7 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
     } else if reviewing {
         " type to filter files · ↑/↓ move · tab diff · esc back · ctrl-k actions".to_string()
     } else if filter_focused {
-        " type to filter · ↑/↓ move · ctrl-o branches · ctrl-f/p fetch/pull · ctrl-k actions · esc clear"
-            .to_string()
+        " type to filter · ↑/↓ move · ctrl-f/p fetch/pull · ctrl-k actions · esc clear".to_string()
     } else if history_focused
         && state.commits_loading_more
         && state.confirm.is_none()
@@ -1078,6 +1089,7 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
                 " enter: amend with this message (empty keeps it) · esc: cancel".to_string()
             }
             Prompt::Commit { amend: false } => " enter: commit · esc: cancel".to_string(),
+            Prompt::Command => " enter: run command · esc: cancel".to_string(),
         }
     } else if state.ci_log.is_some()
         && focused
@@ -1102,5 +1114,8 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
     };
     ui.hint.set_text(hint);
 
-    ui.commit_row.visible(state.prompt.is_some());
+    ui.commit_row
+        .visible(matches!(state.prompt, Some(Prompt::Commit { .. })));
+    ui.command_row
+        .visible(matches!(state.prompt, Some(Prompt::Command)));
 }
