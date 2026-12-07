@@ -26,8 +26,6 @@ rclone = "1.74.0"
 age = "1.3.1"
 starship = "1.25.1"
 node = "25.9.0"
-pipx = "latest"
-# bitwarden = "latest"
 
 [task_config]
 dir = "{{cwd}}"

@@ -1,0 +1,10 @@
+#!/bin/bash
+
+dir="${CONFIGS_DIR:-$HOME/configs}/agents/planner"
+
+if [ ! -d "$dir/node_modules/libfx" ]; then
+	echo "planner is not installed. Run: npm install --prefix $dir" >&2
+	exit 1
+fi
+
+exec node "$dir/src/cli.ts" "$@"
