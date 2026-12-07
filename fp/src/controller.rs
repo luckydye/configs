@@ -80,6 +80,10 @@ pub struct AiCommitSuggestion {
     pub text: Option<String>,
 }
 
+pub struct CiPoll {
+    pub path: PathBuf,
+}
+
 pub struct CheckoutResult {
     pub path: PathBuf,
     pub result: Result<String, String>,
@@ -250,6 +254,7 @@ pub struct Controller {
     data_timer: RefCell<Option<TimerId>>,
     preview_timer: RefCell<Option<TimerId>>,
     ci_timer: RefCell<Option<TimerId>>,
+    ci_poll_timer: RefCell<Option<TimerId>>,
     fetch_timer: RefCell<Option<TimerId>>,
     fetching: Rc<RefCell<HashSet<PathBuf>>>,
     ci_fetching: Rc<RefCell<HashSet<PathBuf>>>,
@@ -275,6 +280,7 @@ impl Controller {
             data_timer: RefCell::new(None),
             preview_timer: RefCell::new(None),
             ci_timer: RefCell::new(None),
+            ci_poll_timer: RefCell::new(None),
             fetch_timer: RefCell::new(None),
             fetching: Rc::new(RefCell::new(HashSet::new())),
             ci_fetching: Rc::new(RefCell::new(HashSet::new())),
@@ -452,6 +458,25 @@ impl Controller {
         controller
             .app
             .on_message(move |_cx, message: &CheckoutResult| c.apply_checkout(message));
+
+        let c = controller.clone();
+        controller.app.on_message(move |_cx, message: &CiPoll| {
+            if c.state
+                .borrow()
+                .selected_project()
+                .map(|project| project.path.as_path())
+                == Some(message.path.as_path())
+            {
+                c.schedule_ci(message.path.clone());
+            }
+        });
+
+        let c = controller.clone();
+        controller.app.on_terminal_focus(move |_cx, focused| {
+            if focused {
+                c.refresh_on_focus();
+            }
+        });
 
         let c = controller.clone();
         controller
@@ -1362,9 +1387,64 @@ impl Controller {
         if let Some(timer) = self.ci_timer.borrow_mut().take() {
             self.app.cancel_timer(timer);
         }
+        if let Some(timer) = self.ci_poll_timer.borrow_mut().take() {
+            self.app.cancel_timer(timer);
+        }
         if let Some(timer) = self.fetch_timer.borrow_mut().take() {
             self.app.cancel_timer(timer);
         }
+    }
+
+    fn schedule_ci_poll(&self, path: PathBuf, active: bool) {
+        if let Some(timer) = self.ci_poll_timer.borrow_mut().take() {
+            self.app.cancel_timer(timer);
+        }
+        if !active {
+            return;
+        }
+        let proxy = self.app.proxy();
+        let timer = self.app.set_timeout(Duration::from_secs(15), move |_cx| {
+            let _ = proxy.send(CiPoll { path });
+        });
+        *self.ci_poll_timer.borrow_mut() = Some(timer);
+    }
+
+    fn refresh_on_focus(&self) {
+        if self.state.borrow().nav == Nav::Review {
+            self.reload_review();
+            return;
+        }
+        let Some(path) = self.current_repo() else {
+            return;
+        };
+        self.schedule_load(true);
+        self.schedule_ci(path);
+        self.refresh_branch_commits();
+    }
+
+    fn refresh_branch_commits(&self) {
+        let target = {
+            let state = self.state.borrow();
+            if state.branch_current() {
+                return;
+            }
+            let Some(project) = state.selected_project() else {
+                return;
+            };
+            let Some(branch) = state.branches.get(state.branch_sel) else {
+                return;
+            };
+            (project.path.clone(), branch.name.clone())
+        };
+        let proxy = self.app.proxy();
+        std::thread::spawn(move || {
+            let result = git::commits_for(&target.0, &target.1);
+            let _ = proxy.send(BranchCommitsLoaded {
+                path: target.0,
+                branch: target.1,
+                result,
+            });
+        });
     }
 
     fn schedule_ci(&self, path: PathBuf) {
@@ -1372,6 +1452,9 @@ impl Controller {
             self.app.cancel_timer(timer);
         }
         if let Some(timer) = self.ci_timer.borrow_mut().take() {
+            self.app.cancel_timer(timer);
+        }
+        if let Some(timer) = self.ci_poll_timer.borrow_mut().take() {
             self.app.cancel_timer(timer);
         }
         let proxy = self.app.proxy();
@@ -1422,8 +1505,23 @@ impl Controller {
             }
             Err(error) => state.ci_error = Some(error.clone()),
         }
+        let active = message.result.is_ok()
+            && state.pipelines.values().any(|pipeline| {
+                matches!(
+                    pipeline.status.as_str(),
+                    "created" | "pending" | "running" | "preparing" | "waiting_for_resource"
+                )
+            });
+        let selected = state
+            .selected_project()
+            .map(|project| project.path.clone())
+            .as_deref()
+            == Some(message.path.as_path());
         drop(state);
         self.sync();
+        if selected {
+            self.schedule_ci_poll(message.path.clone(), active);
+        }
     }
 
     fn ci_log_focused(&self) -> bool {
@@ -2409,7 +2507,16 @@ impl Controller {
         match &message.result {
             Ok(commits) => {
                 let mut state = self.state.borrow_mut();
+                let selected = state.selected_commit().map(|commit| commit.sha.clone());
                 state.branch_commits = commits.clone();
+                if let Some(selected) = selected
+                    && let Some(index) = state
+                        .branch_commits
+                        .iter()
+                        .position(|commit| commit.sha == selected)
+                {
+                    state.history_sel = index;
+                }
                 state.branch_loading = false;
                 state.clamp_history_sel();
                 state.reveal_history();
