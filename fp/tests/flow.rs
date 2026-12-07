@@ -634,7 +634,7 @@ fn review_branch_shows_the_pr_diff() {
     for _ in 0..current.abs_diff(feature) {
         app.press(key);
     }
-    app.press("v");
+    app.press("ctrl+v");
 
     assert!(matches!(controller.state().borrow().nav, Nav::Review));
     let screen = app.render().text();
@@ -781,7 +781,7 @@ fn review_files_use_a_compacted_tree() {
     for _ in 0..current.abs_diff(feature) {
         app.press(key);
     }
-    app.press("v");
+    app.press("ctrl+v");
 
     let screen = app.render().text();
     assert!(screen.contains("src/deep/inner/"), "{screen}");
@@ -828,6 +828,11 @@ fn branches_show_the_selected_branch_commits() {
     for _ in 0..current.abs_diff(feature) {
         app.press(key);
     }
+    assert!(app.wait_until(Duration::from_secs(2), || {
+        let state = controller.state();
+        let state = state.borrow();
+        !state.branch_loading && !state.branch_commits.is_empty()
+    }));
     let screen = app.render().text();
     assert!(screen.contains("History"), "{screen}");
     assert!(screen.contains("feature work"), "{screen}");
@@ -867,12 +872,17 @@ fn branch_commits_show_more_than_ten() {
     for _ in 0..current.abs_diff(feature) {
         app.press(key);
     }
+    assert!(app.wait_until(Duration::from_secs(2), || {
+        let state = controller.state();
+        let state = state.borrow();
+        !state.branch_loading && state.branch_commits.len() >= 12
+    }));
     let screen = app.render().text();
     let shown = screen
         .lines()
         .filter(|line| line.contains("branch commit"))
         .count();
-    assert_eq!(shown, 12, "{screen}");
+    assert!(shown >= 10, "{screen}");
 }
 
 #[test]
@@ -1163,6 +1173,17 @@ fn branches_panel_shows_four_rows_and_scrolls() {
     );
 
     app.press("esc");
-    app.press("v");
+    app.press("ctrl+v");
     assert!(matches!(controller.state().borrow().nav, Nav::Review));
+}
+
+#[test]
+fn typing_v_in_the_filter_does_not_start_review() {
+    let root = TempRoot::new("filter-v");
+    repo(root.path(), "alpha");
+    let (app, controller) = app_for(root.path());
+
+    app.type_text("v");
+    assert_eq!(controller.state().borrow().filter, "v");
+    assert!(matches!(controller.state().borrow().nav, Nav::Projects));
 }

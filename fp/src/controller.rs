@@ -66,6 +66,12 @@ pub struct MoreCommitsLoaded {
     pub result: Result<Vec<git::Commit>, String>,
 }
 
+pub struct BranchCommitsLoaded {
+    pub path: PathBuf,
+    pub branch: String,
+    pub result: Result<Vec<git::Commit>, String>,
+}
+
 pub struct PreviewData {
     pub preview: crate::state::Preview,
     pub file: Option<String>,
@@ -374,6 +380,11 @@ impl Controller {
         let c = controller.clone();
         controller
             .app
+            .on_message(move |_cx, message: &BranchCommitsLoaded| c.apply_branch_commits(message));
+
+        let c = controller.clone();
+        controller
+            .app
             .on_message(move |_cx, message: &PreviewLoaded| c.apply_preview_loaded(message));
 
         let c = controller.clone();
@@ -626,7 +637,7 @@ impl Controller {
                 entries.push(PaletteEntry::new(A::Fetch, "fetch", "f"));
                 entries.push(PaletteEntry::new(A::Pull, "pull", "p"));
                 entries.push(PaletteEntry::new(A::Push, "push", "P"));
-                entries.push(PaletteEntry::new(A::Review, "review branch", "v"));
+                entries.push(PaletteEntry::new(A::Review, "review branch", "ctrl-v"));
                 entries.push(PaletteEntry::new(
                     A::BackToProjects,
                     "back to projects",
@@ -686,7 +697,7 @@ impl Controller {
                 cx.stop_propagation();
                 return;
             }
-            if key.matches("v") {
+            if key.matches("ctrl+v") {
                 self.start_review();
                 cx.stop_propagation();
                 return;
@@ -901,6 +912,7 @@ impl Controller {
             state.diff_label.clear();
             state.commits.clear();
             state.branch_commits.clear();
+            state.branch_loading = false;
             state.branches.clear();
             state.branch_sel = 0;
             state.pipelines.clear();
@@ -1088,9 +1100,9 @@ impl Controller {
         };
         if matches!(target, HistoryTarget::WorkingTree) {
             self.clear_preview();
+            self.state.borrow_mut().preview_diff_loading = true;
             self.sync();
-            self.load_working_diff(&path);
-            self.sync();
+            self.schedule_load(false);
             return;
         }
         {
@@ -1774,6 +1786,7 @@ impl Controller {
                             if file_applies
                                 && let (Some((path, _)), Some(diff)) = (&loaded.file, &loaded.diff)
                             {
+                                state.preview_diff_loading = false;
                                 match diff {
                                     Ok(diff) => {
                                         state.diff = diff.clone();
@@ -2151,13 +2164,17 @@ impl Controller {
     }
 
     fn select_branch(&self, index: usize) {
-        let current = {
+        let target = {
             let state = self.state.borrow();
+            let Some(project) = state.selected_project() else {
+                return;
+            };
             let Some(branch) = state.branches.get(index) else {
                 return;
             };
-            branch.current
+            (project.path.clone(), branch.name.clone(), branch.current)
         };
+        let (path, branch, current) = target;
         {
             let mut state = self.state.borrow_mut();
             state.branch_sel = index;
@@ -2168,31 +2185,59 @@ impl Controller {
             state.preview = None;
             state.preview_loading = false;
             state.preview_diff_loading = false;
-            if current {
-                state.branch_commits.clear();
-            }
-        }
-        if !current {
-            self.load_branch_commits();
+            state.branch_commits.clear();
+            state.branch_loading = !current;
         }
         self.state.borrow_mut().clamp_history_sel();
         self.sync();
-        self.schedule_preview();
+        if current {
+            self.schedule_preview();
+            return;
+        }
+        let proxy = self.app.proxy();
+        std::thread::spawn(move || {
+            let result = git::commits_for(&path, &branch);
+            let _ = proxy.send(BranchCommitsLoaded {
+                path,
+                branch,
+                result,
+            });
+        });
     }
 
-    fn load_branch_commits(&self) {
-        let target = {
+    fn apply_branch_commits(&self, message: &BranchCommitsLoaded) {
+        let current = {
             let state = self.state.borrow();
-            let Some(project) = state.selected_project() else {
-                return;
-            };
-            let Some(branch) = state.branches.get(state.branch_sel) else {
-                return;
-            };
-            (project.path.clone(), branch.name.clone())
+            state
+                .selected_project()
+                .map(|project| project.path.clone())
+                .as_deref()
+                == Some(message.path.as_path())
+                && !state.branch_current()
+                && state
+                    .branches
+                    .get(state.branch_sel)
+                    .is_some_and(|branch| branch.name == message.branch)
         };
-        let commits = git::commits_for(&target.0, &target.1).unwrap_or_default();
-        self.state.borrow_mut().branch_commits = commits;
+        if !current {
+            return;
+        }
+        match &message.result {
+            Ok(commits) => {
+                let mut state = self.state.borrow_mut();
+                state.branch_commits = commits.clone();
+                state.branch_loading = false;
+                state.clamp_history_sel();
+                state.reveal_history();
+            }
+            Err(error) => {
+                let mut state = self.state.borrow_mut();
+                state.branch_loading = false;
+                state.message(error.clone(), true);
+            }
+        }
+        self.sync();
+        self.schedule_preview();
     }
 
     fn start_review(&self) {
@@ -2763,7 +2808,7 @@ impl Controller {
                     self.open_commit(true);
                 } else if key.matches("b") {
                     self.open_branches();
-                } else if key.matches("v") {
+                } else if key.matches("ctrl+v") {
                     self.start_review();
                 } else if key.matches("S") {
                     self.stash_push();

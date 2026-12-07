@@ -531,15 +531,20 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
     let total = state.history_len();
     let visible = total.min(PROJECT_HISTORY_ROWS);
     let history_offset = state.history_offset.min(total.saturating_sub(visible));
+    let branch_loading = !branch_current && state.branch_loading;
     let show_commits = state.nav == Nav::Projects
         && state.selected_project().is_some()
-        && (state.loading || total > 0);
+        && (state.loading || branch_loading || total > 0);
     ui.commits_row.visible(show_commits);
     ui.commits_view.focusable(show_commits);
     let history_focused = focused
         .as_ref()
         .is_some_and(|focused| focused.is(&ui.commits_view));
-    let history_label = "History";
+    let history_label = if branch_loading {
+        "History · loading…"
+    } else {
+        "History"
+    };
     ui.commits_label.set_text(if history_focused {
         format!("▌ {history_label}")
     } else {
@@ -555,15 +560,18 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
     } else {
         Attributes::NONE
     });
-    let loading =
-        branch_current && state.loading && state.commits.is_empty() && state.stashes.is_empty();
+    let loading = if branch_current {
+        state.loading && state.commits.is_empty() && state.stashes.is_empty()
+    } else {
+        branch_loading
+    };
     let selected = state.history_sel.min(total.saturating_sub(1));
     let current_branch = state
         .selected_project()
         .map(|project| project.branch().to_string())
         .unwrap_or_default();
     for (line_index, line) in ui.commit_lines.iter().enumerate() {
-        if loading && line_index == 1 {
+        if loading && line_index == if branch_current { 1 } else { 0 } {
             line.set_text("loading…".fg(theme.muted)).visible(true);
             continue;
         }
@@ -654,7 +662,11 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
             }
         }
     }
-    let rows = visible + usize::from(loading);
+    let rows = if show_commits {
+        PROJECT_HISTORY_ROWS
+    } else {
+        0
+    };
     ui.commits_view.height(Length::Cells(rows as f32));
     if state.nav == Nav::Projects {
         let branch_height = state.branches.len().clamp(1, 4);
@@ -1074,7 +1086,7 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
     {
         " j/k scroll · esc close log".to_string()
     } else if branches_focused && state.confirm.is_none() && state.prompt.is_none() {
-        " j/k move · enter checkout · v review · esc filter".to_string()
+        " j/k move · enter checkout · ctrl-v review · esc filter".to_string()
     } else if state.preview_active() {
         " j/k move · tab diff · esc back to history · read-only commit".to_string()
     } else {

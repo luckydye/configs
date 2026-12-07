@@ -101,7 +101,7 @@ With the changes or diff panel focused:
 | `space` | stage or unstage the selected file, or the selected directory |
 | `d` | discard the selected file (asks first) |
 | `c` / `C` | commit / amend with a typed message |
-| `b` | focus the branches panel; enter checks out, `v` reviews the branch |
+| `b` | focus the branches panel; enter checks out, `ctrl-v` reviews the branch |
 | `S` | stash everything, including untracked files |
 | `f` / `p` / `P` | fetch / pull / push |
 | `:` | command palette |
@@ -111,13 +111,13 @@ With the changes or diff panel focused:
 
 The working tree is the first entry in the History panel, followed by stashes and commits. Select an entry to preview its diff on the right, or go back to `Working tree` to see the selected file's diff. Commit and stash diffs show the file path first in the diff title, followed by the commit hash or stash reference. Stashes are selectable: focus the list with `tab`, move with `j`/`k`, and use `ctrl-k` for the selected stash's actions. The palette only shows stash actions for that selection, not every stash.
 
-Branches sit in a panel directly above History, showing at most four rows and scrolling with `j`/`k`. Selecting a branch shows its commits in History below; the checked-out branch also includes the working tree and stashes. Press `v` from the branches panel or the filter to review the selected branch.
+Branches sit in a panel directly above History, showing at most four rows and scrolling with `j`/`k`. Selecting a branch shows its commits in History below; the checked-out branch also includes the working tree and stashes. Branch commit history loads in the background, so switching branches never blocks the UI. Press `v` from the branches panel or the filter to review the selected branch.
 
 The palette lists only actions for the focused panel and the current selection, for example `stage notes.txt`, `stage src/`, `checkout feature`, or `pop stash@{0}`. Type to filter it, ↑/↓ to move, enter to run, esc to close.
 
 ## Reviewing a PR
 
-Select a feature branch in the branches panel and press `v` (from the panel or filter). fp compares it against the default branch (`origin/HEAD`, otherwise `main`, `develop`, or `master`) and switches to a read-only review view: changed files as a compacted tree on the left, the full diff on the right. Selecting a directory previews its first changed file.
+Select a feature branch in the branches panel and press `ctrl-v` (from the panel or filter). fp compares it against the default branch (`origin/HEAD`, otherwise `main`, `develop`, or `master`) and switches to a read-only review view: changed files as a compacted tree on the left, the full diff on the right. Selecting a directory previews its first changed file.
 
 Type to filter files, ↑/↓ to move, `tab` to focus the diff, and `esc` to go back to the branches panel. `ctrl-k` offers reload review and exit review.
 
