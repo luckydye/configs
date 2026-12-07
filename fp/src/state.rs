@@ -184,6 +184,7 @@ pub enum Prompt {
     Commit {
         amend: bool,
     },
+    SquashCommit,
     Command,
 }
 
@@ -210,6 +211,8 @@ pub enum PaletteAction {
     ExitReview,
     ReloadReview,
     Checkout,
+    Merge,
+    MarkBase,
     PopStash(usize),
     ApplyStash(usize),
     CiLog(u64),
@@ -437,6 +440,7 @@ pub struct State {
     pub commits: Vec<Commit>,
     pub branch_commits: Vec<Commit>,
     pub branch_loading: bool,
+    pub base_branch: Option<String>,
     pub pipelines: HashMap<String, Pipeline>,
     pub ci_error: Option<String>,
     pub ci_jobs: Vec<crate::ci::Job>,
@@ -477,6 +481,7 @@ impl State {
             commits: Vec::new(),
             branch_commits: Vec::new(),
             branch_loading: false,
+            base_branch: None,
             pipelines: HashMap::new(),
             ci_error: None,
             ci_jobs: Vec::new(),

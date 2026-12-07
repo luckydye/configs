@@ -142,7 +142,7 @@ pub fn build(app: &App) -> Ui {
     let branches = Table::new(app)
         .set_columns([
             Column::new("branch"),
-            Column::new("").width(ColumnWidth::Cells(2)),
+            Column::new("").width(ColumnWidth::Cells(3)),
         ])
         .show_header(false)
         .grow(1.0);
@@ -795,13 +795,14 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
         .branches
         .iter()
         .map(|branch| {
+            let base = state.base_branch.as_deref() == Some(branch.name.as_str());
             [
                 branch.name.clone(),
-                if branch.current {
-                    "●".to_string()
-                } else {
-                    String::new()
-                },
+                format!(
+                    "{}{}",
+                    if branch.current { "●" } else { "" },
+                    if base { "◆" } else { "" }
+                ),
             ]
         })
         .collect();
@@ -1089,6 +1090,9 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
                 " enter: amend with this message (empty keeps it) · esc: cancel".to_string()
             }
             Prompt::Commit { amend: false } => " enter: commit · esc: cancel".to_string(),
+            Prompt::SquashCommit => {
+                " enter: commit squash merge · esc: cancel (changes stay staged)".to_string()
+            }
             Prompt::Command => " enter: run command · esc: cancel".to_string(),
         }
     } else if state.ci_log.is_some()
@@ -1098,7 +1102,8 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
     {
         " j/k scroll · esc close log".to_string()
     } else if branches_focused && state.confirm.is_none() && state.prompt.is_none() {
-        " j/k move · space checkout · ctrl-v review · esc filter".to_string()
+        " j/k · space checkout · ctrl-space base · ctrl-m merge · ctrl-v review · esc filter"
+            .to_string()
     } else if state.preview_active() {
         " j/k move · tab diff · esc back to history · read-only commit".to_string()
     } else {
@@ -1114,8 +1119,10 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
     };
     ui.hint.set_text(hint);
 
-    ui.commit_row
-        .visible(matches!(state.prompt, Some(Prompt::Commit { .. })));
+    ui.commit_row.visible(matches!(
+        state.prompt,
+        Some(Prompt::Commit { .. } | Prompt::SquashCommit)
+    ));
     ui.command_row
         .visible(matches!(state.prompt, Some(Prompt::Command)));
 }

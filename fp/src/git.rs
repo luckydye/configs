@@ -826,6 +826,35 @@ pub fn branches(repo: &Path) -> Result<Vec<Branch>, String> {
         .collect())
 }
 
+pub fn base_branch(repo: &Path) -> Option<String> {
+    run(repo, &["config", "--get", "fp.baseBranch"])
+        .ok()
+        .map(|branch| branch.trim().to_string())
+        .filter(|branch| !branch.is_empty())
+}
+
+pub fn set_base_branch(repo: &Path, branch: &str) -> Result<(), String> {
+    run(repo, &["config", "fp.baseBranch", branch]).map(|_| ())
+}
+
+pub fn clear_base_branch(repo: &Path) -> Result<(), String> {
+    let _ = run(repo, &["config", "--unset", "fp.baseBranch"]);
+    Ok(())
+}
+
+pub fn merge_squash(repo: &Path, branch: &str) -> Result<String, String> {
+    run(repo, &["merge", "--squash", branch])?;
+    Ok(format!("squashed {branch}"))
+}
+
+pub fn staged_stat(repo: &Path) -> Result<String, String> {
+    run(repo, &["--no-pager", "diff", "--cached", "--stat"])
+}
+
+pub fn staged_patch(repo: &Path) -> Result<String, String> {
+    run(repo, &["--no-pager", "diff", "--cached", "--no-color"])
+}
+
 pub fn checkout(repo: &Path, branch: &str) -> Result<String, String> {
     run(repo, &["switch", "--", branch])?;
     Ok(format!("switched to {branch}"))

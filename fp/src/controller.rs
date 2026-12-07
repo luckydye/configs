@@ -24,6 +24,7 @@ pub struct Loaded {
     pub commits: Option<Vec<git::Commit>>,
     pub stashes: Option<Vec<git::Stash>>,
     pub branches: Option<Vec<git::Branch>>,
+    pub base: Option<String>,
     pub file: Option<(String, bool)>,
     pub diff: Option<Result<String, String>>,
     pub history: Option<HistoryTarget>,
@@ -71,6 +72,22 @@ pub struct BranchCommitsLoaded {
     pub path: PathBuf,
     pub branch: String,
     pub result: Result<Vec<git::Commit>, String>,
+}
+
+pub struct AiCommitSuggestion {
+    pub path: PathBuf,
+    pub default: String,
+    pub text: Option<String>,
+}
+
+pub struct CheckoutResult {
+    pub path: PathBuf,
+    pub result: Result<String, String>,
+    pub snapshot: Option<git::Snapshot>,
+    pub last_commit: i64,
+    pub commits: Vec<git::Commit>,
+    pub branches: Vec<git::Branch>,
+    pub base: Option<String>,
 }
 
 pub struct PreviewData {
@@ -182,6 +199,49 @@ fn build_preview_diff(repo: &Path, target: &HistoryTarget, file: &str) -> Result
 type HistoryCache = HashMap<PathBuf, (Vec<git::Commit>, Vec<git::Stash>)>;
 
 const HISTORY_BATCH: usize = 60;
+
+fn ai_squash_message(repo: &Path, branch: &str, base: &str) -> Option<String> {
+    let stat = git::staged_stat(repo).unwrap_or_default();
+    let patch = git::staged_patch(repo).unwrap_or_default();
+    let patch = patch.chars().take(6000).collect::<String>();
+    let prompt = format!(
+        "Write a git squash-merge commit message for merging branch {branch:?} into {base:?}.          Return only the commit message, using a Conventional Commits subject and an optional body.          Do not use tools. Do not explain.\n\nChanges:\n{stat}\n{patch}"
+    );
+    let output = Command::new("opencode")
+        .args(["run", "--format", "json", &prompt])
+        .current_dir(repo)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let mut jq = Command::new("jq")
+        .args([
+            "-r",
+            "[select(.type == \"text\") | .part.text] | join(\"\\n\")",
+        ])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .ok()?;
+    use std::io::Write;
+    jq.stdin
+        .take()
+        .expect("jq stdin")
+        .write_all(&output.stdout)
+        .ok()?;
+    let output = jq.wait_with_output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if text.is_empty() {
+        None
+    } else {
+        Some(text.chars().take(1000).collect())
+    }
+}
 
 pub struct Controller {
     app: App,
@@ -386,6 +446,16 @@ impl Controller {
         let c = controller.clone();
         controller
             .app
+            .on_message(move |_cx, message: &AiCommitSuggestion| c.apply_ai_suggestion(message));
+
+        let c = controller.clone();
+        controller
+            .app
+            .on_message(move |_cx, message: &CheckoutResult| c.apply_checkout(message));
+
+        let c = controller.clone();
+        controller
+            .app
             .on_message(move |_cx, message: &PreviewLoaded| c.apply_preview_loaded(message));
 
         let c = controller.clone();
@@ -538,6 +608,8 @@ impl Controller {
             PaletteAction::ExitReview => self.exit_review(),
             PaletteAction::ReloadReview => self.reload_review(),
             PaletteAction::Checkout => self.checkout_selected(),
+            PaletteAction::Merge => self.merge_selected(),
+            PaletteAction::MarkBase => self.mark_base(),
             PaletteAction::PopStash(index) => self.stash_pop(index),
             PaletteAction::ApplyStash(index) => self.stash_apply(index),
             PaletteAction::CiLog(job) => self.show_ci_log(job),
@@ -639,6 +711,33 @@ impl Controller {
                 entries.push(PaletteEntry::new(A::Pull, "pull", "p"));
                 entries.push(PaletteEntry::new(A::Push, "push", "P"));
                 entries.push(PaletteEntry::new(A::Review, "review branch", "ctrl-v"));
+                if let Some(branch) = state.branches.get(state.branch_sel) {
+                    let target = state
+                        .base_branch
+                        .clone()
+                        .or_else(|| {
+                            state
+                                .branches
+                                .iter()
+                                .find(|candidate| candidate.current)
+                                .map(|candidate| candidate.name.clone())
+                        })
+                        .unwrap_or_else(|| "current".to_string());
+                    if !branch.current || state.base_branch.as_deref() != Some(&branch.name) {
+                        entries.push(PaletteEntry::new(
+                            A::MarkBase,
+                            format!("mark {} as base", branch.name),
+                            "ctrl-space",
+                        ));
+                    }
+                    if branch.name != target {
+                        entries.push(PaletteEntry::new(
+                            A::Merge,
+                            format!("merge {} into {target}", branch.name),
+                            "ctrl-m",
+                        ));
+                    }
+                }
                 entries.push(PaletteEntry::new(
                     A::BackToProjects,
                     "back to projects",
@@ -916,6 +1015,7 @@ impl Controller {
             state.branch_loading = false;
             state.branches.clear();
             state.branch_sel = 0;
+            state.base_branch = None;
             state.pipelines.clear();
             state.ci_error = None;
             state.ci_log = None;
@@ -1629,7 +1729,7 @@ impl Controller {
         let proxy = self.app.proxy();
         let timer = self.app.set_timeout(Duration::from_millis(40), move |_cx| {
             std::thread::spawn(move || {
-                let (snapshot, last_commit, commits, stashes, branches, diff) =
+                let (snapshot, last_commit, commits, stashes, branches, base, diff) =
                     std::thread::scope(|scope| {
                         let snapshot = project.then(|| scope.spawn(|| git::snapshot(&path).ok()));
                         let last_commit = project.then(|| scope.spawn(|| git::last_commit(&path)));
@@ -1642,6 +1742,7 @@ impl Controller {
                             .then(|| scope.spawn(|| git::stashes(&path).unwrap_or_default()));
                         let branches = project
                             .then(|| scope.spawn(|| git::branches(&path).unwrap_or_default()));
+                        let base = project.then(|| scope.spawn(|| git::base_branch(&path)));
                         let diff = file
                             .as_ref()
                             .map(|file| scope.spawn(|| git::diff(&path, file)));
@@ -1651,6 +1752,7 @@ impl Controller {
                             commits.map(|handle| handle.join().expect("commits")),
                             stashes.map(|handle| handle.join().expect("stashes")),
                             branches.map(|handle| handle.join().expect("branches")),
+                            base.map(|handle| handle.join().expect("base")),
                             diff.map(|handle| handle.join().expect("diff")),
                         )
                     });
@@ -1662,6 +1764,7 @@ impl Controller {
                     commits,
                     stashes,
                     branches,
+                    base: base.flatten(),
                     file: key,
                     diff,
                     history,
@@ -1764,6 +1867,7 @@ impl Controller {
                     state.stashes = stashes.clone();
                 }
                 if let Some(branches) = &loaded.branches {
+                    state.base_branch = loaded.base.clone();
                     let selected = state
                         .branches
                         .get(state.branch_sel)
@@ -2038,6 +2142,44 @@ impl Controller {
         self.ui.command.focus();
     }
 
+    fn open_squash_commit(&self, repo: PathBuf, branch: String, base: String, default: String) {
+        self.state.borrow_mut().prompt = Some(Prompt::SquashCommit);
+        self.ui.commit.set_value(&default);
+        self.sync();
+        self.ui.commit.focus();
+        if self.app.is_headless() {
+            return;
+        }
+        let proxy = self.app.proxy();
+        std::thread::spawn(move || {
+            let text = ai_squash_message(&repo, &branch, &base);
+            let _ = proxy.send(AiCommitSuggestion {
+                path: repo,
+                default,
+                text,
+            });
+        });
+    }
+
+    fn apply_ai_suggestion(&self, message: &AiCommitSuggestion) {
+        let current = {
+            let state = self.state.borrow();
+            state
+                .selected_project()
+                .map(|project| project.path.clone())
+                .as_deref()
+                == Some(message.path.as_path())
+                && matches!(state.prompt, Some(Prompt::SquashCommit))
+        };
+        if !current || self.ui.commit.value() != message.default {
+            return;
+        }
+        if let Some(text) = &message.text {
+            self.ui.commit.set_value(text);
+            self.sync();
+        }
+    }
+
     fn close_prompt(&self) {
         self.state.borrow_mut().prompt = None;
         self.sync();
@@ -2296,7 +2438,14 @@ impl Controller {
         let Some(head) = head else {
             return;
         };
-        let Some(base) = git::default_branch(&repo) else {
+        let base = {
+            let state = self.state.borrow();
+            state
+                .base_branch
+                .clone()
+                .or_else(|| git::default_branch(&repo))
+        };
+        let Some(base) = base else {
             self.report("no default branch (main or develop)", true);
             return;
         };
@@ -2431,7 +2580,7 @@ impl Controller {
         self.sync();
     }
 
-    fn checkout_selected(self: &Rc<Self>) {
+    fn mark_base(&self) {
         let target = {
             let state = self.state.borrow();
             let Some(project) = state.selected_project() else {
@@ -2442,35 +2591,181 @@ impl Controller {
             };
             (project.path.clone(), branch.name.clone())
         };
-        self.suspend(move |controller| {
-            match git::checkout(&target.0, &target.1) {
-                Ok(summary) => controller.state.borrow_mut().message(summary, false),
-                Err(error) => {
-                    controller.state.borrow_mut().message(error, true);
-                    controller.sync();
-                    return;
-                }
+        match git::set_base_branch(&target.0, &target.1) {
+            Ok(()) => {
+                self.state.borrow_mut().base_branch = Some(target.1.clone());
+                self.state
+                    .borrow_mut()
+                    .message(format!("base is {}", target.1), false);
             }
-            controller.reload_branches(&target.0);
-            controller.refresh_path(&target.0, None);
-        });
+            Err(error) => self.report(error, true),
+        }
+        self.sync();
     }
 
-    fn reload_branches(&self, repo: &Path) {
-        match git::branches(repo) {
-            Ok(branches) => {
+    fn merge_selected(self: &Rc<Self>) {
+        let target = {
+            let state = self.state.borrow();
+            let Some(project) = state.selected_project() else {
+                return;
+            };
+            let Some(branch) = state.branches.get(state.branch_sel) else {
+                return;
+            };
+            let current = state
+                .branches
+                .iter()
+                .find(|branch| branch.current)
+                .map(|branch| branch.name.clone())
+                .unwrap_or_default();
+            let base = state.base_branch.clone().unwrap_or_else(|| current.clone());
+            if branch.name == base {
+                drop(state);
+                self.report("select another branch to merge", false);
+                return;
+            }
+            (project.path.clone(), branch.name.clone(), current, base)
+        };
+        let (repo, branch, current, base) = target;
+        self.suspend(move |controller| {
+            if current != base
+                && let Err(error) = git::checkout(&repo, &base)
+            {
+                controller.state.borrow_mut().message(error, true);
+                controller.sync();
+                return;
+            }
+            let merged = git::merge_squash(&repo, &branch);
+            if let Ok(branches) = git::branches(&repo) {
                 let selected = branches
                     .iter()
                     .position(|branch| branch.current)
                     .unwrap_or(0);
-                let mut state = self.state.borrow_mut();
+                let mut state = controller.state.borrow_mut();
                 state.branches = branches;
                 state.branch_sel = selected;
+                state.branch_commits.clear();
+                state.history_sel = 0;
+                state.history_offset = 0;
             }
-            Err(error) => {
-                self.state.borrow_mut().message(error, true);
+            match merged {
+                Ok(summary) => {
+                    controller
+                        .state
+                        .borrow_mut()
+                        .message(format!("{summary} into {base}"), false);
+                    controller.refresh_path(&repo, None);
+                    let default = format!("merge {branch} into {base}");
+                    controller.open_squash_commit(repo, branch, base, default);
+                }
+                Err(error) => {
+                    controller.state.borrow_mut().message(error, true);
+                    controller.refresh_path(&repo, None);
+                    controller.sync();
+                }
             }
+        });
+    }
+
+    fn checkout_selected(self: &Rc<Self>) {
+        let target = {
+            let state = self.state.borrow();
+            let Some(project) = state.selected_project() else {
+                return;
+            };
+            let Some(branch) = state.branches.get(state.branch_sel) else {
+                return;
+            };
+            if branch.current {
+                return;
+            }
+            (project.path.clone(), branch.name.clone())
+        };
+        self.state
+            .borrow_mut()
+            .message(format!("checking out {}…", target.1), false);
+        self.sync();
+        let proxy = self.app.proxy();
+        std::thread::spawn(move || {
+            let result = git::checkout(&target.0, &target.1);
+            let snapshot = git::snapshot(&target.0).ok();
+            let last_commit = git::last_commit(&target.0);
+            let commits = git::commits_limit(&target.0, "HEAD", HISTORY_BATCH).unwrap_or_default();
+            let branches = git::branches(&target.0).unwrap_or_default();
+            let base = git::base_branch(&target.0);
+            let _ = proxy.send(CheckoutResult {
+                path: target.0,
+                result,
+                snapshot,
+                last_commit,
+                commits,
+                branches,
+                base,
+            });
+        });
+    }
+
+    fn apply_checkout(&self, message: &CheckoutResult) {
+        let selected = self
+            .state
+            .borrow()
+            .selected_project()
+            .map(|project| project.path.clone());
+        if selected.as_deref() != Some(message.path.as_path()) {
+            return;
         }
+        if let Err(error) = &message.result {
+            let mut state = self.state.borrow_mut();
+            state.message(error.clone(), true);
+            drop(state);
+            self.sync();
+            return;
+        }
+        {
+            let mut state = self.state.borrow_mut();
+            if let Some(index) = state
+                .projects
+                .iter()
+                .position(|project| project.path == message.path)
+            {
+                if let Some(snapshot) = &message.snapshot {
+                    state.projects[index].snapshot = Some(snapshot.clone());
+                    state.projects[index].error = None;
+                }
+                state.projects[index].last_commit = message.last_commit;
+            }
+            state.sort_projects();
+            state.commits = message.commits.clone();
+            state.branches = message.branches.clone();
+            state.base_branch = message.base.clone();
+            state.branch_sel = message
+                .branches
+                .iter()
+                .position(|branch| branch.current)
+                .unwrap_or(0);
+            state.branch_commits.clear();
+            state.branch_loading = false;
+            state.history_sel = 0;
+            state.history_offset = 0;
+            state.preview = None;
+            state.preview_sel = 0;
+            state.preview_loading = false;
+            state.preview_diff_loading = false;
+            state.load_files();
+            state.file_sel = 0;
+            state.diff.clear();
+            state.diff_label.clear();
+            if let Ok(summary) = &message.result {
+                state.message(summary.clone(), false);
+            }
+            let cached = (message.commits.clone(), state.stashes.clone());
+            drop(state);
+            self.history_cache
+                .borrow_mut()
+                .insert(message.path.clone(), cached);
+        }
+        self.sync();
+        self.schedule_load(false);
     }
 
     fn stash_push(self: &Rc<Self>) {
@@ -2761,6 +3056,7 @@ impl Controller {
                 let mut state = self.state.borrow_mut();
                 state.branches = branches;
                 state.branch_sel = selected;
+                state.base_branch = git::base_branch(&path);
             }
         }
         self.state.borrow_mut().clamp_history_sel();
@@ -2867,6 +3163,10 @@ impl Controller {
                     self.open_command();
                 } else if key.matches("ctrl+v") {
                     self.start_review();
+                } else if key.matches("ctrl+m") && self.branches_focused() {
+                    self.merge_selected();
+                } else if key.matches("ctrl+space") && self.branches_focused() {
+                    self.mark_base();
                 } else if key.matches("S") {
                     self.stash_push();
                 } else if key.matches("f") {

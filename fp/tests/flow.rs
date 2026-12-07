@@ -246,7 +246,9 @@ fn branch_panel_checks_out_the_selected_branch() {
         app.press(key);
     }
     app.press("space");
-
+    assert!(app.wait_until(Duration::from_secs(2), || {
+        git(&repo, &["branch", "--show-current"]).trim() == "feature"
+    }));
     assert_eq!(git(&repo, &["branch", "--show-current"]).trim(), "feature");
 }
 
@@ -1201,5 +1203,134 @@ fn bang_runs_a_command_in_the_project_directory() {
     assert_eq!(
         fs::read_to_string(repo.join("made.txt")).expect("read command output"),
         "ran"
+    );
+}
+
+#[test]
+fn branch_panel_merges_the_selected_branch() {
+    let root = TempRoot::new("branch-merge");
+    let repo = repo(root.path(), "alpha");
+    git(&repo, &["checkout", "-qb", "feature"]);
+    fs::write(repo.join("feature.txt"), "feature\n").expect("write feature");
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "feature work"]);
+    git(&repo, &["checkout", "-q", "main"]);
+
+    let (app, controller) = app_for(root.path());
+    app.press("tab");
+    let (current, feature) = {
+        let state = controller.state();
+        let state = state.borrow();
+        (
+            state
+                .branches
+                .iter()
+                .position(|branch| branch.current)
+                .expect("current"),
+            state
+                .branches
+                .iter()
+                .position(|branch| branch.name == "feature")
+                .expect("feature"),
+        )
+    };
+    let key = if feature < current { "k" } else { "j" };
+    for _ in 0..current.abs_diff(feature) {
+        app.press(key);
+    }
+    app.press("ctrl+m");
+    assert!(matches!(
+        controller.state().borrow().prompt,
+        Some(fp::state::Prompt::SquashCommit)
+    ));
+    assert!(app.render().text().contains("merge feature into main"));
+    app.press("enter");
+
+    assert_eq!(
+        fs::read_to_string(repo.join("feature.txt")).expect("merged file"),
+        "feature\n"
+    );
+    assert_eq!(
+        git(&repo, &["log", "-1", "--pretty=%s"]).trim(),
+        "merge feature into main"
+    );
+}
+
+#[test]
+fn ctrl_space_marks_a_persistent_base_and_merges_into_it() {
+    let root = TempRoot::new("base-branch");
+    let repo = repo(root.path(), "alpha");
+    git(&repo, &["branch", "develop"]);
+    git(&repo, &["checkout", "-qb", "feature"]);
+    fs::write(repo.join("feature.txt"), "feature\n").expect("write feature");
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "feature work"]);
+    git(&repo, &["checkout", "-q", "main"]);
+
+    let (app, controller) = app_for(root.path());
+    app.press("tab");
+    let positions = {
+        let state = controller.state();
+        let state = state.borrow();
+        (
+            state
+                .branches
+                .iter()
+                .position(|branch| branch.current)
+                .expect("current"),
+            state
+                .branches
+                .iter()
+                .position(|branch| branch.name == "develop")
+                .expect("develop"),
+            state
+                .branches
+                .iter()
+                .position(|branch| branch.name == "feature")
+                .expect("feature"),
+        )
+    };
+    let (current, develop, feature) = positions;
+    let key = if develop < current { "k" } else { "j" };
+    for _ in 0..current.abs_diff(develop) {
+        app.press(key);
+    }
+    app.press("ctrl+space");
+    assert_eq!(
+        controller.state().borrow().base_branch.as_deref(),
+        Some("develop")
+    );
+    assert_eq!(
+        git(&repo, &["config", "--get", "fp.baseBranch"]).trim(),
+        "develop"
+    );
+
+    let key = if feature < develop { "k" } else { "j" };
+    for _ in 0..develop.abs_diff(feature) {
+        app.press(key);
+    }
+    app.press("ctrl+v");
+    assert_eq!(
+        controller
+            .state()
+            .borrow()
+            .review
+            .as_ref()
+            .expect("review")
+            .base,
+        "develop"
+    );
+
+    app.press("esc");
+    app.press("ctrl+m");
+    assert!(matches!(
+        controller.state().borrow().prompt,
+        Some(fp::state::Prompt::SquashCommit)
+    ));
+    app.press("enter");
+    assert_eq!(git(&repo, &["branch", "--show-current"]).trim(), "develop");
+    assert_eq!(
+        fs::read_to_string(repo.join("feature.txt")).expect("merged file"),
+        "feature\n"
     );
 }
