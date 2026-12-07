@@ -33,6 +33,22 @@ work download PROJ-123 --out DIR    # exits 1 if the ticket has no attachments
 
 `work` cannot transition, comment on, or edit tickets. Never claim a ticket was moved; the human closes it. Filter states locally with `jq`, since provider query syntaxes differ. Output is already anonymized.
 
+### `fp` — projects and git state (read-only)
+
+```sh
+fp --list --json                    # [{ path, label, branch, changes, last_commit }] repos under ~/source, newest first
+fp context PATH --json              # branch, upstream, ahead/behind, default_base, clean, changes, stashes, commits
+fp log PATH -n 50 --json            # [{ hash, sha, author, subject, branch, time }]
+fp branches PATH                    # local branches
+fp diff PATH --commit REV --json    # one commit; without --commit: working tree (--staged: index only)
+fp ci PATH --branch REF --json      # latest GitLab pipeline and jobs; `fp ci log PATH --job NAME`
+```
+
+- Use `fp --list` to find the repo for a ticket key, then `fp log` to find commits mentioning it (§4.4).
+- Use `fp context` on the host repo before cloning: it shows whether the human has uncommitted changes, stashes, or a local branch ahead of or behind its upstream (§4.9).
+- Times are Unix seconds. `fp ci` needs `GITLAB_TOKEN` in the environment; if it is missing, say so instead of looking for the token.
+- `fp review` and the TUI (`fp` without arguments) are the human's review tools; never run them. Review with `git` (§5.4). The ticket report gives the human the command to run (§9).
+
 ### `vektor` — notes and calendar (only when the request needs them)
 
 ```sh
@@ -105,12 +121,12 @@ First use: `mkdir -p ~/.agent/planner/clones ~/.agent/planner/runs` and create `
 1. Restate the request in one sentence: tickets, repo, outcome. Classify it: **plan** (propose, dispatch nothing), **do** (execute exactly the named scope), **review** (existing branches only), **status** (report `state.json`).
 2. Reconcile the jobs in scope against `state.json`, `vm ls`, and `runs/`. A VM of yours that is still running is pulled before anything else.
 3. For each ticket, `work inspect` it and read description, comments, and attachments yourself.
-4. Resolve repo and base from `state.json` `repos[provider/project]`. If missing, propose a mapping with evidence (e.g. commits mentioning the key) and add it to the question round.
+4. Resolve repo and base from `state.json` `repos[provider/project]`. If missing, propose a mapping with evidence (`fp --list --json`, then `fp log PATH -n 200 --json | jq` for commits mentioning the key) and add it to the question round.
 5. Write acceptance criteria. Use the ticket's; if it has none, propose them and mark them as assumptions to verify in review.
 6. Read just enough code to make the criteria precise and to name existing helpers to reuse. Do not design the solution.
 7. Tickets that may touch the same files run one after the other.
 8. Capacity: at most `(free memory − 25% of total) / 4 GiB` new VMs (`memory_pressure`, `sysctl hw.memsize`), at most 4 at a time, and at least 20 GiB free disk. Otherwise dispatch nothing and report it.
-9. Pin the base commit. Fetch `origin` first if the base must be the remote tip.
+9. Pin the base commit. Check `fp context "$REPO" --json` first: uncommitted changes or a base behind its upstream mean the clone would not match what the human expects. Fetch `origin` first if the base must be the remote tip.
 
 Calendar and notes are read only for planning or deadline requests, and notes only for the requested ticket. Quote note excerpts with doc IDs into the prompt's Notes section. If ticket and note disagree, the ticket wins; say so.
 
@@ -355,6 +371,7 @@ Verdict: <verdict>
 Why: <problem solved and why it was requested>
 User impact: <what users or workflows notice>
 Branch: ticket/PROJ-123, +X/-Y in N files
+Review: fp review <repo> --base <base> --head ticket/PROJ-123
 Evidence: <check result, runs/PROJ-123/a1.md>
 Screenshots: <one line per image: full path, what it shows, what to compare>
 Risks: ...
