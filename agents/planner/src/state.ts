@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { CLONES_DIR, RUNS_DIR, SESSIONS_DIR, STATE_FILE } from "./paths.ts";
+import { CLONES_DIR, RUNS_DIR, RUN_SCRIPTS_DIR, SESSIONS_DIR, STATE_FILE } from "./paths.ts";
 
 export const JOB_STATUSES = [
   "prepared",
@@ -40,7 +40,7 @@ export interface State {
 
 /** Creates the planner's directories and an empty state on first use. */
 export async function initPlanner(): Promise<void> {
-  await Promise.all([CLONES_DIR, RUNS_DIR, SESSIONS_DIR].map((dir) => mkdir(dir, { recursive: true })));
+  await Promise.all([CLONES_DIR, RUNS_DIR, RUN_SCRIPTS_DIR, SESSIONS_DIR].map((dir) => mkdir(dir, { recursive: true })));
   if (!existsSync(STATE_FILE)) await writeFile(STATE_FILE, `${JSON.stringify({ repos: {}, jobs: [] }, null, 2)}\n`);
 }
 

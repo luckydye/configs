@@ -31,6 +31,19 @@ export async function runOk(cmd: string, args: readonly string[], options: { cwd
   return result.stdout;
 }
 
+/**
+ * Starts a script in its own process group, so it outlives the planner, and writes its exit code to `exitFile`
+ * when it ends. A dispatch that the planner quits mid-way still pulls the worker's commits and reports.
+ */
+export function spawnDetached(script: string, args: readonly string[], exitFile: string): void {
+  const child = spawn(
+    "sh",
+    ["-c", 'cmd=$1; out=$2; shift 2; sh "$cmd" "$@"; echo $? > "$out"', "planner", script, exitFile, ...args],
+    { detached: true, stdio: "ignore" },
+  );
+  child.unref();
+}
+
 const LIMIT = 60_000;
 
 /** Caps text sent to the model, saying how much was cut. */

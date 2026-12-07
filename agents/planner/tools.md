@@ -25,7 +25,8 @@ The instructions above were written for an agent with a shell. Here you have non
 | §5.1 Prepare | `job_prepare` |
 | Deleting a rejected attachment | `attachment_delete` |
 | Writing `prompt.md` (§5.1) | `job_write_prompt`: pass only the job prompt (§7); it prepends the §6 contract and the repo's rules |
-| §5.3 Dispatch, several jobs in parallel | `job_dispatch` |
+| §5.3 Dispatch, several jobs in parallel | `job_dispatch` starts them and returns at once; `job_wait` waits for them and reports each result |
+| Waiting for a VM to finish | `vm_wait` |
 | Retrying the pull after exits 11–13 | `job_collect` |
 | §5.4 Review: log, stat, check, diff | `review_diff` |
 | §5.4 Independent check | `job_check` |

@@ -17,11 +17,24 @@ const render = createRenderer(process.stdout);
 render.session(sessionId, values.resume !== undefined);
 
 let running = false;
+/** Messages typed while a turn runs, in order. Each is steered into that turn; whatever it cannot take runs next. */
+const queue: string[] = [];
+
 async function show(turn: FxTurn) {
   running = true;
-  for await (const event of turn) render.event(event);
+  for await (const event of turn) {
+    if (event.type === "user_message") queue.shift();
+    render.event(event);
+  }
   render.end(await turn.result);
   running = false;
+}
+
+/** Runs a prompt, then any messages typed while it ran. */
+async function run(text: string, echoed: boolean) {
+  render.prompt(text, echoed);
+  await show(session.prompt(text));
+  while (queue.length) await show(session.prompt(queue.shift()!));
 }
 
 const rl = createInterface({ input: process.stdin, output: process.stdout, prompt: styleText("cyan", PROMPT) });
@@ -66,19 +79,21 @@ async function replay() {
 }
 
 if (values.resume !== undefined) await replay();
-if (positionals.length) {
-  const text = positionals.join(" ");
-  render.prompt(text, false);
-  await show(session.prompt(text));
-}
+if (positionals.length) await run(positionals.join(" "), false);
 
-rl.prompt();
-for await (const line of rl) {
-  if (line.trim()) {
-    render.prompt(line, true);
-    await show(session.prompt(line));
+let current: Promise<void> | undefined;
+rl.on("line", (line) => {
+  if (!line.trim()) return rl.prompt();
+  if (running) {
+    queue.push(line);
+    render.queued(line);
+    void session.steer(line);
+    return rl.prompt();
   }
-  rl.prompt();
-}
+  current = run(line, true).then(() => rl.prompt());
+});
+rl.prompt();
+await new Promise<void>((done) => rl.once("close", () => done()));
+await current;
 render.exit(sessionId);
 await agent.close();

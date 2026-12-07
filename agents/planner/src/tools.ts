@@ -1,16 +1,18 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { appendFile, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { appendFile, cp, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
 import type { FxAgentHostTool, FxToolResult } from "libfx";
-import { cap, run, runOk } from "./exec.ts";
+import { cap, run, runOk, spawnDetached } from "./exec.ts";
 import { workerContract } from "./instructions.ts";
 import {
   CLONES_DIR,
   HOME,
   PROBE_VM,
   RUNS_DIR,
+  RUN_SCRIPTS_DIR,
+  SCRIPTS_DIR,
   SOURCE_DIR,
   assertAttempt,
   assertTicketId,
@@ -95,6 +97,26 @@ async function jobContext(id: string) {
   const job = findJob(state, id);
   const repo = findRepo(state, job.repo);
   return { state, job, repo, paths: jobPaths(id, repo.repo) };
+}
+
+/** How long a wait runs before reporting what is still going. */
+const WAIT_SECONDS = 7200;
+
+/** A job's exit code, written by its dispatch script when it ends. */
+function dispatchExitFile(id: string, a: string): string {
+  return join(RUNS_DIR, id, `${a}.exit`);
+}
+
+/** A job's private copy of scripts/, which its detached dispatch runs from. */
+async function dispatchScripts(id: string, a: string): Promise<string> {
+  const dir = join(RUN_SCRIPTS_DIR, `${id}-${a}`);
+  await rm(dir, { recursive: true, force: true });
+  await cp(SCRIPTS_DIR, dir, { recursive: true });
+  return dir;
+}
+
+async function dropDispatchScripts(id: string, a: string): Promise<void> {
+  await rm(join(RUN_SCRIPTS_DIR, `${id}-${a}`), { recursive: true, force: true });
 }
 
 /** The remote-tracking ref a worker attempt's commits were pulled to. */
@@ -358,6 +380,27 @@ export const tools: FxAgentHostTool[] = [
     },
   }),
   reader({
+    name: "vm_wait",
+    description:
+      "Wait until named VMs are gone: dispatch scripts delete their worker VM when they finish, and check scripts theirs. " +
+      "Interrupting it stops only the wait, never the VM.",
+    inputSchema: input(
+      { names: { type: "array", minItems: 1, items: str("VM name") }, timeoutSeconds: int("How long to wait before reporting what is still running") },
+      ["names"],
+    ),
+    execute: async ({ names, timeoutSeconds }: { names: string[]; timeoutSeconds?: number }, { signal }) => {
+      const state = await readState();
+      for (const name of names) assertOwnedVm(state, name);
+      const deadline = Date.now() + (timeoutSeconds ?? WAIT_SECONDS) * 1000;
+      for (;;) {
+        const listed = await localVms();
+        const running = names.filter((name) => listed.includes(name));
+        if (!running.length || Date.now() >= deadline || signal.aborted) return { running };
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+      }
+    },
+  }),
+  reader({
     name: "vm_inspect",
     description: "Show git status, recent commits, and the uncommitted diff of ~/work in a running planner VM (after exits 11-13).",
     inputSchema: input({ name: str("VM name") }),
@@ -465,8 +508,9 @@ export const tools: FxAgentHostTool[] = [
   writer({
     name: "job_dispatch",
     description:
-      "Dispatch jobs to fresh worker VMs, in parallel, and wait until every one finished: boot, run the worker, pull commits, report, and screenshots, delete the VM. " +
-      "Each attempt needs a new name. Returns per job the exit, cost, commits, report, screenshots, and log tail.",
+      "Start jobs on fresh worker VMs, in parallel: boot, run the worker, pull commits, report, and screenshots, delete the VM. " +
+      "Returns as soon as they are started; call job_wait to wait for them. Each attempt needs a new name. " +
+      "A dispatch keeps running even if the planner quits, so its results are never lost.",
     inputSchema: input({
       jobs: {
         type: "array",
@@ -475,7 +519,8 @@ export const tools: FxAgentHostTool[] = [
         items: input({ id: ticketId, attempt, minutes: int("The prompt's time budget in minutes; the worker is killed at 1.5×") }),
       },
     }),
-    execute: async ({ jobs }: { jobs: { id: string; attempt: string; minutes: number }[] }, { signal }) => {
+    execute: async ({ jobs }: { jobs: { id: string; attempt: string; minutes: number }[] }) => {
+      if (!process.env.OPENCODE_API_KEY) throw new Error("OPENCODE_API_KEY is not set in the planner's environment; nothing was dispatched");
       const vms = await localVms();
       const prepared = await Promise.all(
         jobs.map(async ({ id, attempt: a, minutes }) => {
@@ -489,14 +534,51 @@ export const tools: FxAgentHostTool[] = [
       );
       if (new Set(prepared.map((job) => job.id)).size !== prepared.length) throw new Error("One attempt per ticket at a time");
       for (const job of prepared) await setJob(job.id, { attempt: job.a, status: "dispatched" });
-      return withScripts((scripts) =>
-        Promise.all(
-          prepared.map(async ({ id, a, args }) => {
-            const result = await run("sh", [join(scripts, "dispatch.sh"), id, a, ...args], { signal });
-            return summarizeAttempt(id, a, result.code);
-          }),
-        ),
-      );
+      for (const { id, a, args } of prepared) {
+        // Written before the spawn, so a dispatch cut off by a crash still counts as started.
+        await writeFile(join(RUNS_DIR, id, `${a}.log`), `dispatch started ${new Date().toISOString()}\n`);
+        const scripts = await dispatchScripts(id, a);
+        spawnDetached(join(scripts, "dispatch.sh"), [id, a, ...args], dispatchExitFile(id, a));
+      }
+      return prepared.map(({ id, a }) => ({ id, attempt: a, log: `runs/${id}/${a}.log`, waitWith: "job_wait" }));
+    },
+  }),
+  reader({
+    name: "job_wait",
+    description:
+      "Wait until dispatched jobs finish, then return each one's summary: exit, cost, commits, report, screenshots, log tail. " +
+      "Waits for all of them or until the timeout; anything unfinished comes back under `pending`. " +
+      "Interrupting it (Ctrl-C) stops only the wait, never the worker.",
+    inputSchema: input(
+      {
+        jobs: {
+          type: "array",
+          minItems: 1,
+          items: input({ id: ticketId, attempt }),
+        },
+        timeoutSeconds: int("How long to wait before reporting what is still running"),
+      },
+      ["jobs"],
+    ),
+    execute: async ({ jobs, timeoutSeconds }: { jobs: { id: string; attempt: string }[]; timeoutSeconds?: number }, { signal }) => {
+      for (const { id } of jobs) await jobContext(id);
+      for (const { attempt: a } of jobs) assertAttempt(a);
+      const deadline = Date.now() + (timeoutSeconds ?? WAIT_SECONDS) * 1000;
+      for (;;) {
+        const done = jobs.filter(({ id, attempt: a }) => existsSync(dispatchExitFile(id, a)));
+        if (done.length === jobs.length || Date.now() >= deadline || signal.aborted) break;
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+      }
+      const finished = [];
+      const pending = [];
+      for (const { id, attempt: a } of jobs) {
+        const exitFile = dispatchExitFile(id, a);
+        if (existsSync(exitFile)) {
+          finished.push(await summarizeAttempt(id, a, Number((await readFile(exitFile, "utf8")).trim())));
+          await dropDispatchScripts(id, a);
+        } else pending.push({ id, attempt: a, workerVm: workerVm(id, a) });
+      }
+      return { finished, pending };
     },
   }),
   writer({
@@ -507,6 +589,7 @@ export const tools: FxAgentHostTool[] = [
       const { paths } = await jobContext(id);
       assertAttempt(a);
       const result = await withScripts((scripts) => run("sh", [join(scripts, "collect.sh"), id, a, paths.wt, paths.run], { signal }));
+      await dropDispatchScripts(id, a);
       return summarizeAttempt(id, a, result.code);
     },
   }),

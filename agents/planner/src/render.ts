@@ -39,29 +39,62 @@ export function createRenderer(screen: Screen) {
     write(`${lineStart ? "" : "\n"}${text}\n`);
   };
 
+  /** A tool can run for an hour. Show how long, on a line of its own, so a wait never looks frozen. */
+  let busy: { name: string; since: number; timer?: NodeJS.Timeout } | undefined;
+  const stopBusy = () => {
+    if (!busy) return;
+    clearInterval(busy.timer);
+    if (busy.timer) screen.write("\r\x1b[K");
+    busy = undefined;
+    lineStart = true;
+  };
+  const startBusy = (name: string) => {
+    // Parallel tools share one line: it counts from the first one.
+    if (busy || screen.columns === undefined) return;
+    busy = { name, since: Date.now() };
+    busy.timer = setInterval(() => {
+      if (!busy) return;
+      const elapsed = Math.round((Date.now() - busy.since) / 1000);
+      screen.write(`\r\x1b[K${styleText("dim", `  ${name} … ${elapsed}s`)}`);
+    }, 1000);
+  };
+
+  /** Shows the human's message as a block. `echoed`: the terminal still shows it as typed, so erase that first. */
+  const showPrompt = (text: string, echoed: boolean) => {
+    stopBusy();
+    if (echoed && screen.columns) {
+      const rows = Math.max(1, Math.ceil((PROMPT.length + text.length) / screen.columns));
+      screen.write(`\x1b[${rows}A\r\x1b[J`);
+      lineStart = true;
+    }
+    const block = wrapText(text, ["bold"], width(), "▌ ", "▌ ").replace(/^▌ /gm, styleText("cyan", "▌ "));
+    write(`${lineStart ? "" : "\n"}${block}\n\n`);
+  };
+
   return {
-    /** Shows the human's message as a block. `echoed`: the terminal still shows it as typed, so erase that first. */
-    prompt(text: string, echoed: boolean) {
-      if (echoed && screen.columns) {
-        const rows = Math.max(1, Math.ceil((PROMPT.length + text.length) / screen.columns));
-        screen.write(`\x1b[${rows}A\r\x1b[J`);
-        lineStart = true;
-      }
-      const block = wrapText(text, ["bold"], width(), "▌ ", "▌ ").replace(/^▌ /gm, styleText("cyan", "▌ "));
-      write(`${lineStart ? "" : "\n"}${block}\n\n`);
+    prompt: showPrompt,
+    /** A message typed while the planner works, waiting for the current step to end. */
+    queued(text: string) {
+      line(styleText("dim", `  ↥ queued: ${text.split("\n")[0].slice(0, 80)}`));
     },
     event(event: FxSessionTurnEvent) {
+      if (event.type === "user_message") showPrompt(event.text, false);
       if (event.type === "text_delta") {
         const lines = (pending + event.delta).split("\n");
         pending = lines.pop()!;
         for (const text of lines) write(`${renderLine(text, markdown, width())}\n`);
       }
-      if (event.type === "tool_start") line(styleText("dim", `  ◆ ${event.name}${summarize(event.input)}`));
-      if (event.type === "tool_end" && event.isError) {
-        line(styleText("red", `  ✗ ${event.name}: ${(event.content ?? "").split("\n")[0]}`));
+      if (event.type === "tool_start") {
+        line(styleText("dim", `  ◆ ${event.name}${summarize(event.input)}`));
+        startBusy(event.name);
+      }
+      if (event.type === "tool_end") {
+        stopBusy();
+        if (event.isError) line(styleText("red", `  ✗ ${event.name}: ${(event.content ?? "").split("\n")[0]}`));
       }
     },
     end(result: FxTurnResult | FxIdleResult) {
+      stopBusy();
       flush();
       markdown.fence = false;
       if (result.stopReason === "idle") return;

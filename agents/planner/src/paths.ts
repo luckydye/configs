@@ -8,6 +8,8 @@ export const CLONES_DIR = join(PLANNER_DIR, "clones");
 export const RUNS_DIR = join(PLANNER_DIR, "runs");
 export const SESSIONS_DIR = join(PLANNER_DIR, "sessions");
 export const STATE_FILE = join(PLANNER_DIR, "state.json");
+/** A running dispatch's private copy of scripts/, so an edit to the package cannot break it mid-run. */
+export const RUN_SCRIPTS_DIR = join(PLANNER_DIR, "scripts");
 
 export const PACKAGE_DIR = resolve(import.meta.dirname, "..");
 export const SCRIPTS_DIR = join(PACKAGE_DIR, "scripts");
