@@ -94,6 +94,7 @@ pub struct Ui {
     pub commit_row: View,
     pub command: Input,
     pub command_row: View,
+    pub prompt_gap: Text,
     pub scrim: Custom<Scrim>,
     pub palette: View,
     pub palette_label: Text,
@@ -247,6 +248,8 @@ pub fn build(app: &App) -> Ui {
     root.add(&main);
 
     let commit = Input::new(app).placeholder("commit message").grow(1.0);
+    let prompt_gap = Text::new(app, "").height(1).visible(false);
+    root.add(&prompt_gap);
     let commit_row = View::new(app)
         .row()
         .padding_x(2)
@@ -255,10 +258,13 @@ pub fn build(app: &App) -> Ui {
         .visible(false);
     root.add(&commit_row);
     let command = Input::new(app).placeholder("command in project").grow(1.0);
+    let command_prompt = Text::new(app, ">").fg(theme.accent).height(1);
     let command_row = View::new(app)
         .row()
+        .gap(1)
         .padding_x(2)
         .height(1)
+        .child(&command_prompt)
         .child(&command)
         .visible(false);
     root.add(&command_row);
@@ -355,6 +361,7 @@ pub fn build(app: &App) -> Ui {
         commit_row,
         command,
         command_row,
+        prompt_gap,
         scrim,
         palette,
         palette_label,
@@ -1125,4 +1132,5 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
     ));
     ui.command_row
         .visible(matches!(state.prompt, Some(Prompt::Command)));
+    ui.prompt_gap.visible(state.prompt.is_some());
 }

@@ -17,67 +17,40 @@ if ! lsof -t "${VM_HOME:-$HOME/.vm}/vms/$name/lock" >/dev/null 2>&1; then
 	vm run "$name" $create --mount "$project:$name" --wait-network || exit 1
 fi
 
-# Register the VM as a Rex host for the CLI. Rex.app keeps its own list,
-# so add the host there once to show and select its sessions.
-rex config reload >/dev/null
-
-# The session lives on the VM, so it survives this terminal. The mount is
-# at /home/varmint/$name, and the guest user is always varmint.
-host="ssh://vm-$name"
-
+# The session lives on the local Rex server, where `vm rex` makes one per
+# running VM. The session is labeled after the VM, so this waits for it to
+# appear. The mount is at /home/varmint/$name, and the guest user is always
+# varmint.
 err=$(mktemp -t fp)
 
-if ! sessions=$(rex -S "$host" session ls --json 2>"$err"); then
-	cat "$err" >&2
-	rm -f "$err"
-	exit 1
-fi
+session=
+for _ in {1..150}; do
+	if ! sessions=$(rex session ls --json 2>"$err"); then
+		cat "$err" >&2
+		rm -f "$err"
+		exit 1
+	fi
+	session=$(printf '%s' "$sessions" |
+		jq -r --arg label "$name" '.sessions[] | select(.label == $label) | .session_id' |
+		head -n1)
+	[ -n "$session" ] && break
+	sleep 0.2
+done
 
 rm -f "$err"
 
-session=$(printf '%s' "$sessions" |
-	jq -r --arg label "$name" '.sessions[] | select(.label == $label) | .session_id' |
-	head -n1)
-
 if [ -z "$session" ]; then
-	session=$(rex -S "$host" new "$name" --window "$name" \
-		-c "/home/varmint/$name" --json | jq -er '.session_id') || exit 1
+	echo "No session for $name; is vm rex running?" >&2
+	exit 1
 fi
 
 # Show the session in the app. Remote Control has to be on in its settings.
-remote=$(rex -S "$host" client ls --json |
+app=$(rex client ls --json |
 	jq -r '[.clients[] | select(.info.kind == "app" and .connection_state == "connected")][0].client_id // empty')
 
-if [ -z "$remote" ]; then
-	app=$(rex client ls --json |
-		jq -r '[.clients[] | select(.info.kind == "app" and .connection_state == "connected")][0].client_id // empty')
-
-	if [ -z "$app" ]; then
-		echo "Session $name is ready on vm-$name."
-		exit 0
-	fi
-
-	# Rex.app can add and connect a host from its address, so a new VM
-	# needs no manual entry. Its first SSH connection takes a while, so
-	# do not hold the terminal: select the session once it is up.
-	rex -C "$app" do client.host.connect host="$host" >/dev/null 2>&1
-
-	nohup bash -c '
-		host=$1
-		session=$2
-		for _ in {1..150}; do
-			remote=$(rex -S "$host" client ls --json 2>/dev/null |
-				jq -r "[.clients[] | select(.info.kind == \"app\" and .connection_state == \"connected\")][0].client_id // empty")
-			if [ -n "$remote" ]; then
-				rex -S "$host" -C "$remote" do session.select session_id="$session" >/dev/null 2>&1
-				exit 0
-			fi
-			sleep 0.2
-		done
-	' _ "$host" "$session" >/dev/null 2>&1 &
-
-	echo "Session $name is ready; Rex.app opens it when it connects."
+if [ -z "$app" ]; then
+	echo "Session $name is ready."
 	exit 0
 fi
 
-rex -S "$host" -C "$remote" do session.select session_id="$session"
+rex -C "$app" do session.select session_id="$session"

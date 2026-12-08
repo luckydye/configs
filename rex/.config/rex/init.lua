@@ -2,10 +2,32 @@ local source = debug.getinfo(1, "S").source:gsub("^@", "")
 local config_dir = source:match("^(.*)/") or "."
 dofile(config_dir .. "/fp.lua")
 
+-- Keep `vm rex` running with the server, so every running VM has a session
+-- without a terminal kept open for it. It retries while the server starts,
+-- and exits when another copy already holds the lock.
+do
+  local home = os.getenv("HOME")
+  local vm
+  for _, path in ipairs({ home .. "/.local/bin/vm", "/usr/local/bin/vm" }) do
+    local file = io.open(path, "r")
+    if file then file:close(); vm = path; break end
+  end
+  if vm then
+    rex.exec.start({ "sh", "-c", [[
+      sleep 1
+      i=0
+      until "$1" rex; do
+        i=$((i + 1))
+        [ "$i" -ge 30 ] && exit 1
+        sleep 1
+      done
+    ]], "sh", vm }, { detach = true })
+  end
+end
+
 -- `vm rex` keeps one Rex session per running VM and records which sessions
 -- those are, and where the vm binary is, in ~/.vm/rex.json. Panes and tabs
--- opened in one stay in that VM, and "Open VM Screen" adds the host's
--- interactive viewer as a tab in the same session.
+-- opened in one stay in that VM.
 local function vm_for(session_id)
   local home = os.getenv("VM_HOME") or os.getenv("HOME") .. "/.vm"
   local file = io.open(home .. "/rex.json", "r")
@@ -27,7 +49,12 @@ local function pane_layout(session_id)
   return rex.layout.block{
     flavor = "com.superlogical.terminal.shell",
     label = name,
-    options = { command = { vm, "run", name, "--no-create", "--" } },
+    -- Exiting the shell starts a new one instead of closing the pane.
+    options = { command = {
+      "sh", "-c",
+      [[while :; do "$0" run "$1" --no-create --; sleep 1; done]],
+      vm, name,
+    } },
   }
 end
 

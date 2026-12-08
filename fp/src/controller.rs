@@ -611,7 +611,7 @@ impl Controller {
     }
 
     fn run_palette(self: &Rc<Self>, cx: &mut Cx<'_>) {
-        let action = {
+        let (action, commit_hash) = {
             let state = self.state.borrow();
             let Some(palette) = state.palette.as_ref() else {
                 return;
@@ -619,7 +619,10 @@ impl Controller {
             let Some(entry) = palette.selected_entry() else {
                 return;
             };
-            entry.action
+            let hash = state
+                .selected_commit()
+                .map(|commit| commit.sha.clone());
+            (entry.action, hash)
         };
         self.close_palette();
         match action {
@@ -628,13 +631,23 @@ impl Controller {
             PaletteAction::Discard => self.ask_discard(),
             PaletteAction::Commit => self.open_commit(false),
             PaletteAction::Amend => self.open_commit(true),
-            PaletteAction::ShowBranches => self.open_branches(),
             PaletteAction::Review => self.start_review(),
             PaletteAction::ExitReview => self.exit_review(),
             PaletteAction::ReloadReview => self.reload_review(),
             PaletteAction::Checkout => self.checkout_selected(),
             PaletteAction::Merge => self.merge_selected(),
             PaletteAction::MarkBase => self.mark_base(),
+            PaletteAction::CopyCommitHash => {
+                let Some(hash) = commit_hash else {
+                    self.report("no commit selected", true);
+                    return;
+                };
+                if self.app.copy_to_clipboard(&hash) {
+                    self.report(format!("copied {hash}"), false);
+                } else {
+                    self.report("clipboard is unavailable", true);
+                }
+            }
             PaletteAction::PopStash(index) => self.stash_pop(index),
             PaletteAction::ApplyStash(index) => self.stash_apply(index),
             PaletteAction::CiLog(job) => self.show_ci_log(job),
@@ -643,7 +656,6 @@ impl Controller {
             PaletteAction::Fetch => self.run_project_action(git::fetch, "fetch"),
             PaletteAction::Pull => self.run_project_action(git::pull, "pull"),
             PaletteAction::Push => self.run_project_action(git::push, "push"),
-            PaletteAction::Filter => self.focus_filter(),
             PaletteAction::FocusChanges => {
                 self.ui.files.focus();
                 self.sync();
@@ -674,8 +686,6 @@ impl Controller {
                 entries.push(PaletteEntry::new(A::Fetch, "fetch", "f"));
                 entries.push(PaletteEntry::new(A::Pull, "pull", "p"));
                 entries.push(PaletteEntry::new(A::Push, "push", "P"));
-                entries.push(PaletteEntry::new(A::Filter, "filter projects", "/"));
-                entries.push(PaletteEntry::new(A::ShowBranches, "branches", "b"));
             }
             PaletteContext::Files => {
                 if state.preview_active() {
@@ -766,7 +776,7 @@ impl Controller {
                 entries.push(PaletteEntry::new(
                     A::BackToProjects,
                     "back to projects",
-                    "b/esc",
+                    "esc",
                 ));
             }
             PaletteContext::Review => {
@@ -774,6 +784,13 @@ impl Controller {
                 entries.push(PaletteEntry::new(A::ReloadReview, "reload review", "r"));
             }
             PaletteContext::History => {
+                if let Some(commit) = state.selected_commit() {
+                    entries.push(PaletteEntry::new(
+                        A::CopyCommitHash,
+                        format!("copy commit hash · {}", commit.hash),
+                        "",
+                    ));
+                }
                 if let Some((index, stash)) = state.selected_stash() {
                     entries.push(PaletteEntry::new(
                         A::PopStash(index),
@@ -2420,31 +2437,6 @@ impl Controller {
         }
     }
 
-    fn open_branches(&self) {
-        let Some(repo) = self.current_repo() else {
-            return;
-        };
-        if self.state.borrow().branches.is_empty() {
-            match git::branches(&repo) {
-                Ok(branches) => {
-                    let selected = branches
-                        .iter()
-                        .position(|branch| branch.current)
-                        .unwrap_or(0);
-                    let mut state = self.state.borrow_mut();
-                    state.branches = branches;
-                    state.branch_sel = selected;
-                }
-                Err(error) => {
-                    self.report(error, true);
-                    return;
-                }
-            }
-        }
-        self.ui.branches.focus();
-        self.sync();
-    }
-
     fn select_branch(&self, index: usize) {
         let target = {
             let state = self.state.borrow();
@@ -3264,8 +3256,6 @@ impl Controller {
                     self.open_commit(false);
                 } else if key.matches("C") {
                     self.open_commit(true);
-                } else if key.matches("b") {
-                    self.open_branches();
                 } else if key.code == KeyCode::Char('!') {
                     self.open_command();
                 } else if key.matches("ctrl+v") {
