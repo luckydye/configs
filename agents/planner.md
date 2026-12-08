@@ -152,6 +152,7 @@ git -C "$WT" remote remove origin
 git -C "$WT" switch -q -c "ticket/$ID"
 git -C "$WT" config user.name "$(git -C "$REPO" config user.name)"
 git -C "$WT" config user.email "$(git -C "$REPO" config user.email)"
+if v=$(git -C "$REPO" config --local --get commit.gpgsign); then git -C "$WT" config commit.gpgsign "$v"; fi   # a clone does not copy repo-local config and would otherwise sign with the global setting
 
 mkdir -p "$JOB/attachments"
 work inspect "$ID" --comments 30 --work-items 10 > "$JOB/ticket.md"
@@ -282,6 +283,16 @@ git -C "$REPO" fetch -q "$WT" "+$REF:ticket/$ID"
 ```
 
 That puts a ready branch in the human's repo. Merge or push only on explicit instruction. After landing or abandoning, delete the clone (`rm -rf "$WT"`, only under `~/.agent/planner/clones/`).
+
+**How to land (the human's convention): squash merge, no merge commit, one proper commit message.** In the clone, fetch the human's current `main`, then:
+
+```sh
+git -C "$WT" switch -q -C "land/$ID" main
+git -C "$WT" merge -q --squash "$REF"
+git -C "$WT" commit -q -F MSGFILE   # Conventional Commit subject ending in (ID), body: what changed for users and why
+```
+
+Run the independent check on `land/$ID` (it is the exact commit that lands). Then, with the human's checkout on a clean `main`, fetch `land/$ID` into the repo, `git merge --ff-only` it, and delete the temporary and the `ticket/$ID` branch. Never push unless told. If the check fails on something the landing diff does not touch, show that it comes from `main` (`git show --stat`, `git diff --name-only main..land/$ID`) and report it instead of blocking the landing.
 
 ## 6. Worker contract
 
