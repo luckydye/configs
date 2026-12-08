@@ -663,7 +663,11 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
                 let (mark, mark_color) = state
                     .commit_pipeline(commit)
                     .map(|pipeline| pipeline_badge(&pipeline.status, &theme))
-                    .unwrap_or((" ", theme.muted));
+                    .unwrap_or(if commit.unpushed {
+                        ("↑", theme.warning)
+                    } else {
+                        (" ", theme.muted)
+                    });
                 if is_selected {
                     let plain = format!(
                         "{:<8} {} {:<3}{}",

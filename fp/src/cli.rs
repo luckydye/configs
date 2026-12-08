@@ -590,13 +590,14 @@ fn file_json(file: &FileRow) -> String {
 
 fn commit_json(commit: &Commit) -> String {
     format!(
-        "{{\"hash\":{},\"sha\":{},\"initials\":{},\"author\":{},\"subject\":{},\"branch\":{},\"time\":{}}}",
+        "{{\"hash\":{},\"sha\":{},\"initials\":{},\"author\":{},\"subject\":{},\"branch\":{},\"unpushed\":{},\"time\":{}}}",
         json_string(&commit.hash),
         json_string(&commit.sha),
         json_string(&commit.initials),
         json_string(&commit.author),
         json_string(&commit.subject),
         json_opt(commit.branch.as_deref()),
+        commit.unpushed,
         commit.time
     )
 }

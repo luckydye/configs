@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -110,6 +110,7 @@ pub struct Commit {
     pub author: String,
     pub subject: String,
     pub branch: Option<String>,
+    pub unpushed: bool,
     pub time: i64,
 }
 
@@ -234,9 +235,15 @@ pub fn commits_limit(repo: &Path, revision: &str, limit: usize) -> Result<Vec<Co
             )
         })
         .collect();
-    let hashes: Vec<&str> = entries.iter().map(|(hash, ..)| hash.as_str()).collect();
+    let off_head = rev_list(repo, &["-n", &limit, revision, "--not", "HEAD"])?;
+    let hashes: Vec<&str> = entries
+        .iter()
+        .map(|(hash, ..)| hash.as_str())
+        .filter(|hash| off_head.contains(*hash))
+        .collect();
     let branches = branch_names(repo, &hashes);
     let current = current_branch(repo);
+    let unpushed = rev_list(repo, &["-n", &limit, revision, "--not", "--remotes"])?;
     Ok(entries
         .into_iter()
         .map(|(hash, author, time, subject)| Commit {
@@ -246,9 +253,15 @@ pub fn commits_limit(repo: &Path, revision: &str, limit: usize) -> Result<Vec<Co
             author,
             subject,
             branch: branches.get(&hash).cloned().or_else(|| current.clone()),
+            unpushed: unpushed.contains(&hash),
             time,
         })
         .collect())
+}
+
+fn rev_list(repo: &Path, args: &[&str]) -> Result<HashSet<String>, String> {
+    let output = run(repo, &[&["rev-list"], args].concat())?;
+    Ok(output.lines().map(str::to_string).collect())
 }
 
 fn current_branch(repo: &Path) -> Option<String> {
