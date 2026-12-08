@@ -283,23 +283,36 @@ pub fn build(app: &App) -> Ui {
         .visible(false);
     root.add(&scrim);
 
-    let palette_label = Text::new(app, "").fg(theme.muted).height(1);
+    let palette_label = Text::new(app, "")
+        .fg(theme.foreground)
+        .bold()
+        .grow(1.0)
+        .height(1);
+    let palette_header = View::new(app)
+        .row()
+        .child(&palette_label)
+        .child(&Text::new(app, "esc").fg(theme.muted).height(1));
     let palette_input = Input::new(app).placeholder("type an action");
     let palette_list = Select::new(app)
         .show_description(false)
         .show_scroll_indicator(true)
         .grow(1.0);
+    let light = app.palette().and_then(|palette| palette.mode()) == Some(ThemeMode::Light);
+    let palette_bg = if light {
+        Color::indexed(254)
+    } else {
+        Color::indexed(236)
+    };
     let palette = View::new(app)
         .column()
-        .border(BorderStyle::Rounded)
         .absolute()
         .position(Edge::Left, Length::Percent(18.0))
         .position(Edge::Top, Length::Percent(12.0))
         .width(Length::Percent(64.0))
         .height(Length::Cells(10.0))
         .padding(1)
-        .bg(Color::DEFAULT_BACKGROUND)
-        .child(&palette_label)
+        .bg(palette_bg)
+        .child(&palette_header)
         .child(&palette_input)
         .child(&palette_list)
         .visible(false);
@@ -1057,7 +1070,7 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
         ui.palette_list
             .height(Length::Cells(count.clamp(1, 10) as f32));
         ui.palette
-            .height(Length::Cells((count.clamp(1, 10) + 6) as f32));
+            .height(Length::Cells((count.clamp(1, 10) + 4) as f32));
     }
 
     let filter_focused = focused
