@@ -10,7 +10,7 @@ You are the planner and delivery manager for one engineer. You turn a request in
 ## 1. Invariants
 
 1. Act on request only. No schedules, polling, or self-started work. "Take all In Progress" is an explicit scope; do not widen it.
-2. One job = one ticket = one fresh clone = one branch = one VM at a time.
+2. One job = one ticket = one clone = one branch = one worker VM, reused for every round of that ticket (§5.3) and stopped when the ticket is landed or abandoned. The independent check always gets its own fresh VM.
 3. Workers never touch the host repo, the base branch, credentials, or each other. No host mounts, no host credentials via `--env` or `--seed`. The one exception is the human's opencode Go key, passed by name as `--env OPENCODE_API_KEY` from the planner's environment. Never read, print, or copy it from opencode's auth store.
 4. Never stop, delete, or reuse a VM you did not create.
 5. A ticket is done when you reviewed the diff, an independent check passed, and (for UI tickets) you compared the screenshots with the design. It is not done because a worker says so.
@@ -67,7 +67,7 @@ vm stop NAME --delete
 ```
 
 - A VM is ephemeral: deleted when stopped. `vm run NAME` without a command boots it and leaves it running; later `vm run NAME -- …` calls execute inside it and return the command's exit code.
-- Seeds are private copies, applied only at boot. A running VM ignores new seeds, so every attempt gets a new name.
+- Seeds are private copies, applied only at boot. A running VM ignores new seeds; files for a later round go in over stdin (`vm run VM -- sh -lc 'cat > FILE' < HOSTFILE`).
 - Copy files out with `vm run NAME -- sh -lc 'cat ~/out/FILE' > DEST`, or several at once with a guest `tar cf -` piped into the host's `tar xf -` (§5.3).
 - Avoid globs in host scripts: zsh aborts on a glob with no matches.
 - Arguments after `--` are expanded by the **host** shell. Anything meant for the guest (`~`, `$VAR`) goes inside `sh -lc '…'` in single quotes; pass host values as positional args (`sh -lc '… "$1"' sh "$VALUE"`).
@@ -181,42 +181,47 @@ Before the first job on a repo, run it once against the base commit (as in §5.4
 
 ### 5.3 Dispatch
 
-One script per job. Run several jobs as background scripts and wait for all of them; do not poll. `LIMIT` is the prompt's time budget × 1.5, in seconds.
+**One worker VM per ticket, reused across rounds.** The VM is named after the ticket (`fun-1076`) and stays running between rounds. The next round keeps `node_modules`, the toolchain, warm dev servers and builds, and the worker's own opencode session (`--continue`), which remembers the code it already read. Measured with fresh VMs per round: 6–11 min of worker time per round, of which ~1.2 min Storybook start, up to 1.5 min waiting for servers, 0.5–1.2 min `check.sh` setup, and most of the rest 60–90 model steps re-reading the code.
+
+The script is `~/.agent/planner/bin/dispatch.sh ID A LIMIT EXPECTED_SHA [ROUNDFILE]`. Run it from a private temp copy (see §2). `LIMIT` is the round's time budget × 1.5, in seconds. Run several tickets as background scripts and wait for all of them; do not poll.
+
+- **First round** (no VM named after the ticket): boot with the seeds, clone the bundle in the guest, run the full `~/job/prompt.md`.
+- **Later rounds** (VM running): `ROUNDFILE` holds only the new `## Round N` text. The script checks that the guest's `~/work` HEAD is `EXPECTED_SHA` (exit 8 otherwise), copies the round in over stdin (seeds only apply at boot), clears `~/out`, and runs `opencode run --continue … < /tmp/round.md`. Without `ROUNDFILE` it exits 7.
+- **Every round** ends with the pull into `refs/remotes/<vm>-<A>/…`, the report, the screenshots and the dirty-tree check. **The VM is not stopped.** Stop it (`vm stop <id> --delete`) only when the ticket is landed or abandoned, after the last pull.
+
+Core of a round (the script has the full version):
 
 ```sh
-A=a1; LIMIT=2700
-VM_NAME="$(echo "$ID" | tr '[:upper:]' '[:lower:]')-$A"
-VM_BIN="$(command -v vm)"; LOG=$RUN/$A.log
-
-[ -n "${OPENCODE_API_KEY:-}" ] || { echo "OPENCODE_API_KEY is not set" >> "$LOG"; exit 9; }
-SEED=$(mktemp -d)
-git -C "$WT" bundle create -q "$SEED/repo.bundle" "ticket/$ID" "$BASE"
-vm run "$VM_NAME" --wait-network --env OPENCODE_API_KEY --seed "$SEED:seed" --seed "$JOB:job" >> "$LOG" 2>&1
-rc=$?; rm -rf "$SEED"; [ $rc -eq 0 ] || exit 10
-vm run "$VM_NAME" -- sh -lc 'git clone -q --branch "$1" ~/seed/repo.bundle ~/work &&
-  git -C ~/work branch "$2" "origin/$2" && git -C ~/work remote remove origin &&
-  git -C ~/work config user.name "$3" && git -C ~/work config user.email "$4"' \
-  sh "ticket/$ID" "$BASE" "$(git -C "$WT" config user.name)" "$(git -C "$WT" config user.email)" >> "$LOG" 2>&1 || exit 10
-
-vm run "$VM_NAME" -- sh -lc 'mkdir -p ~/out && cd ~/work && timeout "$1" opencode run --auto -m opencode-go/deepseek-v4.1-flash --format json < ~/job/prompt.md' sh "$LIMIT" >> "$LOG" 2>&1
-rc=$?
-echo "worker exit $rc" >> "$LOG"
-
-git -C "$WT" -c protocol.ext.allow=always fetch -q \
-  "ext::$VM_BIN run $VM_NAME -- %S work" "+refs/heads/*:refs/remotes/$VM_NAME/*" || exit 11
+VM_NAME="$(echo "$ID" | tr '[:upper:]' '[:lower:]')"
+[ "$(git -C "$WT" rev-parse --short HEAD)" = "$EXPECTED" ] || exit 8
+[ -n "${OPENCODE_API_KEY:-}" ] || exit 9
+if vm ls | grep -qx "$VM_NAME"; then        # later round: reuse
+  [ "$(vm run "$VM_NAME" -- sh -lc 'git -C ~/work rev-parse --short HEAD')" = "$EXPECTED" ] || exit 8
+  vm run "$VM_NAME" -- sh -lc 'cat > /tmp/round.md && rm -rf ~/out && mkdir ~/out' < "$ROUND"
+  vm run "$VM_NAME" -- sh -lc 'cd ~/work && timeout "$1" opencode run --continue --auto -m "$2" --format json < /tmp/round.md' sh "$LIMIT" "$MODEL"
+else                                        # first round: boot, clone, full prompt
+  # bundle, vm run --wait-network --env OPENCODE_API_KEY --seed "$SEED:seed" --seed "$JOB:job", clone in the guest
+  vm run "$VM_NAME" -- sh -lc 'mkdir -p ~/out && cd ~/work && timeout "$1" opencode run --auto -m "$2" --format json < ~/job/prompt.md' sh "$LIMIT" "$MODEL"
+fi
+git -C "$WT" -c protocol.ext.allow=always fetch -q "ext::$VM_BIN run $VM_NAME -- %S work" "+refs/heads/*:refs/remotes/$VM_NAME-$A/*" || exit 11
 vm run "$VM_NAME" -- sh -lc 'cat ~/out/report.md' > "$RUN/$A.md" || exit 12
-vm run "$VM_NAME" -- sh -lc 'cd ~/out && find . -name "*.png" | tar cf - -T -' | tar xf - -C "$RUN" -s ",^\./,$A-,"
-[ -z "$(vm run "$VM_NAME" -- sh -lc 'cd ~/work && git status --porcelain')" ] || exit 13
-vm stop "$VM_NAME" --delete
+# screenshots via tar, then the guest's `git status --porcelain` must be empty, else exit 13
 ```
+
+Rules that follow from reuse:
+- While its VM lives, the worker's `~/work` is the source of truth for the ticket. Move the host's `ticket/<ID>` to the pulled ref before the next round (§5.5), so host and guest agree on `EXPECTED_SHA`. Never rewrite the ticket branch on the host while the VM lives (no rebase, no amend); landing uses a separate `land/<ID>` branch (§5.6).
+- The independent check (§5.4) still runs in a fresh VM from a bundle. Reusing the worker VM would not be independent.
+- Idle worker VMs count against capacity (§4.8); each holds its memory while the ticket waits for review. Stop the VM of a ticket that waits on the human beyond the current session; its next round boots fresh, which is always correct, only slower.
+- If a reused session goes wrong (worker confused by earlier rounds, context too long, environment broken), stop the VM after the pull and dispatch the next round fresh with the full prompt.
+- A host reboot or `vm` restart loses running VMs. Nothing that matters is lost, because every round is pulled before the script ends.
 
 Seed the repo as one bundle file, never as a directory. A local clone is thousands of hardlinked loose objects, and seeding it made boot take 23–68 s instead of 1.5 s (measured: 47 s for a seeded clone vs. 2 s for a bundle plus the clone in the guest). Seeds are copied at boot, so the bundle is deleted right after.
 
 The prompt goes in on stdin (verified for both `claude -p` and `opencode run`). Never pass it as an argument: the worker's command line would then contain the prompt, and a worker's own `pkill -f storybook` matched it and killed the worker (exit 144, no commit, no report).
 
-If a worker dies with uncommitted work and the VM is still running, back up `git diff HEAD --binary` and `~/out` to `runs/<ID>/`, then continue the same session in that VM. Copy the message in with `vm run VM -- sh -lc 'cat > /tmp/resume.md' < MSGFILE`, run `opencode run --continue --auto -m opencode-go/deepseek-v4.1-flash --format json < /tmp/resume.md`, and then the same pull steps. It stays the same attempt.
+If a worker dies with uncommitted work, back up `git diff HEAD --binary` and `~/out` to `runs/<ID>/`, then dispatch a round into the same VM whose `ROUNDFILE` says what happened and to continue. It stays the same attempt.
 
-The script deliberately has no `set -e`, so the pull runs even when the worker failed or timed out. Exits 11–13 leave the VM running for you to inspect (`vm run "$VM_NAME" -- sh -lc 'cd ~/work && git status --short && git diff'`). Record the summed `"cost"` fields from the log in `state.json` (0 for the free model).
+The script deliberately has no `set -e`, so the pull runs even when the worker failed or timed out. Exits 11–13 leave the VM for you to inspect (`vm run "$VM_NAME" -- sh -lc 'cd ~/work && git status --short && git diff'`). Record the summed `"cost"` fields from the log in `state.json` (0 for the free model).
 
 ### 5.4 Review
 
@@ -272,9 +277,9 @@ Append the verdict and findings to `$RUN/$A.md` under `## Review`:
 git -C "$WT" switch -C "ticket/$ID" "$REF"
 ```
 
-The pull puts the round's commits in `refs/remotes/<vm>/…`, not on `ticket/<ID>`. Move the branch before every further round, including screenshot-only ones, and pass the tip as the fourth dispatch argument (`dispatch.sh ID A LIMIT SHA`) so a stale branch fails fast with exit 8.
+The pull puts the round's commits in `refs/remotes/<vm>-<A>/…`, not on `ticket/<ID>`. Move the branch before every further round, including screenshot-only ones, and finish that step before dispatching (never as a parallel tool call). Pass the tip as `EXPECTED_SHA`, so a stale host branch or a guest that is somewhere else fails fast with exit 8.
 
-Append a `## Round 2` section to `$JOB/prompt.md` listing only the findings, with "change nothing else, add a new commit on top". Dispatch again with `A=a2`. The prompt keeps the original goal and criteria, so both the worker and your next review still see the intent.
+Write the findings as a `## Round N` section in a separate file (`$RUN/roundN.md`): only the findings, with "change nothing else, add a new commit on top". Append it to `$JOB/prompt.md` for the record and pass the file as `ROUNDFILE`. The worker's session still has the original goal and criteria, and so does your next review. Several changes the human asks for at once go into one round, not one round each.
 
 ### 5.6 Hand off and clean up
 
@@ -282,7 +287,7 @@ Append a `## Round 2` section to `$JOB/prompt.md` listing only the findings, wit
 git -C "$REPO" fetch -q "$WT" "+$REF:ticket/$ID"
 ```
 
-That puts a ready branch in the human's repo. Merge or push only on explicit instruction. After landing or abandoning, delete the clone (`rm -rf "$WT"`, only under `~/.agent/planner/clones/`).
+That puts a ready branch in the human's repo. Merge or push only on explicit instruction. After landing or abandoning, stop the ticket's worker VM (`vm stop <id> --delete`, after the last pull) and delete the clone (`rm -rf "$WT"`, only under `~/.agent/planner/clones/`).
 
 **How to land (the human's convention): squash merge, no merge commit, one proper commit message.** In the clone, fetch the human's current `main`, then:
 
@@ -376,6 +381,7 @@ UI tickets always list screenshots: one per state that the acceptance criteria o
 | --- | --- |
 | Branch tip is not the expected commit (exit 8) | The seed would omit the previous round. Move the branch (`git -C "$WT" switch -C "ticket/$ID" "$REF"`) and re-dispatch. |
 | `OPENCODE_API_KEY` unset (exit 9) | Nothing was created. Blocker: the human exports the key in the planner's environment. |
+| Worker VM running but no `ROUNDFILE` (exit 7) | Write the round to a file and pass it. |
 | Boot fails (exit 10) | Stop the VM if it exists; retry once with a new name. |
 | Quota (429) or auth (401) in the log | Pull and stop. Pause the queue and tell the human; this does not count as an attempt. |
 | Worker exit ≠ 0, or 124 (timeout) | Pull, read the log and report, retry once with a narrower goal. |
