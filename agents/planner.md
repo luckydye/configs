@@ -198,10 +198,10 @@ VM_NAME="$(echo "$ID" | tr '[:upper:]' '[:lower:]')"
 if vm ls | grep -qx "$VM_NAME"; then        # later round: reuse
   [ "$(vm run "$VM_NAME" -- sh -lc 'git -C ~/work rev-parse --short HEAD')" = "$EXPECTED" ] || exit 8
   vm run "$VM_NAME" -- sh -lc 'cat > /tmp/round.md && rm -rf ~/out && mkdir ~/out' < "$ROUND"
-  vm run "$VM_NAME" -- sh -lc 'cd ~/work && timeout "$1" opencode run --continue --auto -m "$2" --format json < /tmp/round.md' sh "$LIMIT" "$MODEL"
+  vm run "$VM_NAME" -- sh -lc 'cd ~/work && timeout -k 30 "$1" opencode run --continue --auto -m "$2" --format json < /tmp/round.md' sh "$LIMIT" "$MODEL"
 else                                        # first round: boot, clone, full prompt
   # bundle, vm run --wait-network --env OPENCODE_API_KEY --seed "$SEED:seed" --seed "$JOB:job", clone in the guest
-  vm run "$VM_NAME" -- sh -lc 'mkdir -p ~/out && cd ~/work && timeout "$1" opencode run --auto -m "$2" --format json < ~/job/prompt.md' sh "$LIMIT" "$MODEL"
+  vm run "$VM_NAME" -- sh -lc 'mkdir -p ~/out && cd ~/work && timeout -k 30 "$1" opencode run --auto -m "$2" --format json < ~/job/prompt.md' sh "$LIMIT" "$MODEL"
 fi
 git -C "$WT" -c protocol.ext.allow=always fetch -q "ext::$VM_BIN run $VM_NAME -- %S work" "+refs/heads/*:refs/remotes/$VM_NAME-$A/*" || exit 11
 vm run "$VM_NAME" -- sh -lc 'cat ~/out/report.md' > "$RUN/$A.md" || exit 12
@@ -216,6 +216,8 @@ Rules that follow from reuse:
 - A host reboot or `vm` restart loses running VMs. Nothing that matters is lost, because every round is pulled before the script ends.
 
 Seed the repo as one bundle file, never as a directory. A local clone is thousands of hardlinked loose objects, and seeding it made boot take 23–68 s instead of 1.5 s (measured: 47 s for a seeded clone vs. 2 s for a bundle plus the clone in the guest). Seeds are copied at boot, so the bundle is deleted right after.
+
+**Hanging model requests.** opencode waits up to 10 min for DeepSeek response headers and 15 min between chunks, and retries a timed-out request 3 times (opencode docs, Providers → Timeouts). A stalled request once blocked a worker for 20+ min while the VM sat idle (load 0.00, no new log events). The first boot therefore writes `~/.config/opencode/opencode.jsonc` with `providers."opencode-go".settings.headerTimeout` and `chunkTimeout` set to 120000 ms. `opencode run` also ignored the SIGTERM from `timeout`, so the script uses `timeout -k 30`. If a worker's log has no new event for several minutes while it is "running", check the guest (`pgrep -fa opencode`, `uptime`); kill a hung `opencode run` by PID, let the script pull, and continue the session with a round file.
 
 The prompt goes in on stdin (verified for both `claude -p` and `opencode run`). Never pass it as an argument: the worker's command line would then contain the prompt, and a worker's own `pkill -f storybook` matched it and killed the worker (exit 144, no commit, no report).
 
