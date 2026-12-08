@@ -291,6 +291,7 @@ pub fn build(app: &App) -> Ui {
         .grow(1.0);
     let palette = View::new(app)
         .column()
+        .border(BorderStyle::Rounded)
         .absolute()
         .position(Edge::Left, Length::Percent(18.0))
         .position(Edge::Top, Length::Percent(12.0))
@@ -1056,7 +1057,7 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
         ui.palette_list
             .height(Length::Cells(count.clamp(1, 10) as f32));
         ui.palette
-            .height(Length::Cells((count.clamp(1, 10) + 4) as f32));
+            .height(Length::Cells((count.clamp(1, 10) + 6) as f32));
     }
 
     let filter_focused = focused
