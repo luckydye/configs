@@ -76,7 +76,7 @@ pub struct Ui {
     pub diff: Diff,
     pub ci_log: Code,
     pub projects_label: Text,
-    pub branches_gap: Text,
+    pub branches_header: View,
     pub branches_label: Text,
     pub branch_tabs: TabSelect,
     pub files_label: Text,
@@ -125,11 +125,11 @@ pub fn build(app: &App) -> Ui {
 
     let filter = Input::new(app).placeholder("/ filter");
     let projects_label = Text::new(app, "Projects").fg(theme.muted).height(1);
-    let branches_gap = Text::new(app, "").height(1);
     let branches_label = Text::new(app, "Branches").fg(theme.muted).height(1);
     let branch_tabs = TabSelect::new(app)
         .options(["Local", "Remote"])
         .tab_width(8)
+        .width(Length::Cells(16.0))
         .show_underline(false)
         .show_description(false)
         .show_arrows(false)
@@ -138,6 +138,16 @@ pub fn build(app: &App) -> Ui {
         .colors(theme.muted, Color::TRANSPARENT)
         .focused_colors(theme.muted, Color::TRANSPARENT)
         .selected_colors(theme.accent, Color::TRANSPARENT);
+    let branches_header = View::new(app)
+        .column()
+        .child(&Text::new(app, "").height(1))
+        .child(
+            &View::new(app)
+                .row()
+                .height(1)
+                .child(&branches_label)
+                .child(&branch_tabs),
+        );
 
     let projects = Table::new(app)
         .set_columns([
@@ -194,9 +204,7 @@ pub fn build(app: &App) -> Ui {
         .child(&projects_label)
         .child(&filter_row)
         .child(&projects)
-        .child(&branches_gap)
-        .child(&branches_label)
-        .child(&branch_tabs)
+        .child(&branches_header)
         .child(&branches)
         .child(&review)
         .child(&commits_row);
@@ -369,7 +377,7 @@ pub fn build(app: &App) -> Ui {
         commits_row,
         diff,
         projects_label,
-        branches_gap,
+        branches_header,
         branches_label,
         branch_tabs,
         files_label,
@@ -441,11 +449,13 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
         .max_width(Length::Cells(left_max as f32));
     ui.projects.visible(state.nav == Nav::Projects);
     let branches_visible = state.nav == Nav::Projects && state.selected_project().is_some();
+    let branches_focused = focused
+        .as_ref()
+        .is_some_and(|focused| focused.is(&ui.branches));
     ui.branches.visible(branches_visible);
-    ui.branches_gap.visible(branches_visible);
-    ui.branches_label.visible(branches_visible);
+    ui.branches_header.visible(branches_visible);
     ui.branch_tabs
-        .visible(branches_visible)
+        .visible(branches_focused)
         .select(state.branch_tab.index());
     ui.review.visible(reviewing);
     ui.filter_row
@@ -478,14 +488,8 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
     } else {
         Attributes::NONE
     });
-    let branches_focused = focused
-        .as_ref()
-        .is_some_and(|focused| focused.is(&ui.branches));
-    ui.branches_label.set_text(if branches_focused {
-        "▌ Branches"
-    } else {
-        "Branches"
-    });
+    // The tabs sit on the heading row and only show while the pane is focused,
+    // so the heading drops the caret marker to keep a narrow pane from clipping.
     ui.branches_label.fg(if branches_focused {
         theme.accent
     } else {

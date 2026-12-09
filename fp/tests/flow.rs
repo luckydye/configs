@@ -910,10 +910,11 @@ fn focus_marker_follows_the_focused_pane() {
     assert!(screen.contains("▌ Projects"), "{screen}");
     app.press("tab");
     let screen = app.render().text();
-    assert!(screen.contains("▌ Branches"), "{screen}");
+    assert!(screen.contains("Branches Local   Remote"), "{screen}");
     app.press("tab");
     let screen = app.render().text();
     assert!(screen.contains("▌ History"), "{screen}");
+    assert!(!screen.contains("Remote"), "{screen}");
     app.press("tab");
     let screen = app.render().text();
     assert!(screen.contains("▌ Changes"), "{screen}");
