@@ -839,6 +839,33 @@ pub fn branches(repo: &Path) -> Result<Vec<Branch>, String> {
         .collect())
 }
 
+/// Remote-tracking branches, newest first. Symbolic refs such as `origin/HEAD` are skipped.
+pub fn remote_branches(repo: &Path) -> Result<Vec<Branch>, String> {
+    let output = run(
+        repo,
+        &[
+            "for-each-ref",
+            "--sort=-committerdate",
+            "--format=%(refname:short)%09%(symref)",
+            "refs/remotes",
+        ],
+    )?;
+    Ok(output
+        .lines()
+        .filter_map(|line| {
+            let (name, symref) = line.split_once('\t').unwrap_or((line, ""));
+            if name.trim().is_empty() || !symref.trim().is_empty() {
+                return None;
+            }
+            Some(Branch {
+                name: name.to_string(),
+                current: false,
+                upstream: None,
+            })
+        })
+        .collect())
+}
+
 pub fn base_branch(repo: &Path) -> Option<String> {
     run(repo, &["config", "--get", "fp.baseBranch"])
         .ok()
@@ -871,6 +898,20 @@ pub fn staged_patch(repo: &Path) -> Result<String, String> {
 pub fn checkout(repo: &Path, branch: &str) -> Result<String, String> {
     run(repo, &["switch", "--", branch])?;
     Ok(format!("switched to {branch}"))
+}
+
+/// Checks out a remote-tracking branch, creating a local branch that tracks it when there is no local one yet.
+pub fn checkout_remote(repo: &Path, remote: &str) -> Result<String, String> {
+    let branch = remote
+        .split_once('/')
+        .map(|(_, branch)| branch)
+        .filter(|branch| !branch.is_empty())
+        .ok_or_else(|| format!("invalid remote branch {remote}"))?;
+    if branches(repo)?.iter().any(|local| local.name == branch) {
+        return checkout(repo, branch);
+    }
+    run(repo, &["switch", "--track", remote])?;
+    Ok(format!("switched to new branch {branch} tracking {remote}"))
 }
 
 pub fn stashes(repo: &Path) -> Result<Vec<Stash>, String> {

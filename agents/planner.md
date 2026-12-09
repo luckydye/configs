@@ -291,13 +291,18 @@ git -C "$REPO" fetch -q "$WT" "+$REF:ticket/$ID"
 
 That puts a ready branch in the human's repo. Merge or push only on explicit instruction. After landing or abandoning, stop the ticket's worker VM (`vm stop <id> --delete`, after the last pull) and delete the clone (`rm -rf "$WT"`, only under `~/.agent/planner/clones/`).
 
-**How to land (the human's convention): squash merge, no merge commit, one proper commit message.** In the clone, fetch the human's current `main`, then:
+**How to land (the human's convention): rebase the ticket branch onto the latest `main`, then squash merge, no merge commit, one proper commit message.** In the clone, fetch the human's current `main`, rebase the ticket branch onto it, and squash-merge the rebased branch:
 
 ```sh
+git -C "$WT" fetch -q "$REPO" "+refs/heads/main:refs/heads/main"
+git -C "$WT" switch -q -C "ticket/$ID" "$REF"
+git -C "$WT" rebase main                 # resolve conflicts here, not in the squash
 git -C "$WT" switch -q -C "land/$ID" main
-git -C "$WT" merge -q --squash "$REF"
+git -C "$WT" merge -q --squash "ticket/$ID"
 git -C "$WT" commit -q -F MSGFILE   # Conventional Commit subject ending in (ID), body: what changed for users and why
 ```
+
+Rebase before squashing so the ticket branch itself is conflict-free against `main`, and so the independent check and screenshots reflect the real merged base. Resolve rebase conflicts mechanically: the ticket's own change wins, then re-apply whatever `main` changed since the branch point (a rename, a moved helper). Anything that needs a judgement call goes back to a worker as a round, not into the landing commit. Afterwards verify the merged tree has no leftovers of what `main` renamed or removed (e.g. `grep -rn '@sv/elements' src`), run the checks on `land/$ID`, and hand the rebased `ticket/$ID` back to the repo.
 
 Run the independent check on `land/$ID` (it is the exact commit that lands). Then, with the human's checkout on a clean `main`, fetch `land/$ID` into the repo, `git merge --ff-only` it, and delete the temporary and the `ticket/$ID` branch. Never push unless told. If the check fails on something the landing diff does not touch, show that it comes from `main` (`git show --stat`, `git diff --name-only main..land/$ID`) and report it instead of blocking the landing.
 

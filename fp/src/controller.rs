@@ -1,8 +1,8 @@
 use crate::ci;
 use crate::git;
 use crate::state::{
-    self, Confirm, HistoryTarget, Nav, Palette, PaletteAction, PaletteContext, PaletteEntry,
-    Project, Prompt, State,
+    self, BranchTab, Confirm, HistoryTarget, Nav, Palette, PaletteAction, PaletteContext,
+    PaletteEntry, Project, Prompt, State,
 };
 use crate::ui::{self, Ui};
 use opentui::prelude::*;
@@ -24,6 +24,7 @@ pub struct Loaded {
     pub commits: Option<Vec<git::Commit>>,
     pub stashes: Option<Vec<git::Stash>>,
     pub branches: Option<Vec<git::Branch>>,
+    pub remote_branches: Option<Vec<git::Branch>>,
     pub base: Option<String>,
     pub file: Option<(String, bool)>,
     pub diff: Option<Result<String, String>>,
@@ -37,6 +38,7 @@ pub struct Fetched {
     pub snapshot: Option<git::Snapshot>,
     pub last_commit: i64,
     pub commits: Option<Vec<git::Commit>>,
+    pub remote_branches: Option<Vec<git::Branch>>,
 }
 
 pub struct SessionResult {
@@ -324,6 +326,12 @@ impl Controller {
             .ui
             .branches
             .on_change(move |_cx, index| c.select_branch(index));
+
+        let c = controller.clone();
+        controller
+            .ui
+            .branch_tabs
+            .on_change(move |_cx, index, _tab| c.select_branch_tab(index));
 
         let c = controller.clone();
         controller
@@ -735,7 +743,7 @@ impl Controller {
                 }
             }
             PaletteContext::Branches => {
-                if let Some(branch) = state.branches.get(state.branch_sel) {
+                if let Some(branch) = state.selected_branch() {
                     entries.push(PaletteEntry::new(
                         A::Checkout,
                         format!("checkout {}", branch.name),
@@ -746,7 +754,9 @@ impl Controller {
                 entries.push(PaletteEntry::new(A::Pull, "pull", "p"));
                 entries.push(PaletteEntry::new(A::Push, "push", "P"));
                 entries.push(PaletteEntry::new(A::Review, "review branch", "ctrl-v"));
-                if let Some(branch) = state.branches.get(state.branch_sel) {
+                if state.branch_tab == BranchTab::Local
+                    && let Some(branch) = state.selected_branch()
+                {
                     let target = state
                         .base_branch
                         .clone()
@@ -1057,6 +1067,9 @@ impl Controller {
             state.branch_loading = false;
             state.branches.clear();
             state.branch_sel = 0;
+            state.branch_tab = BranchTab::Local;
+            state.remote_branches.clear();
+            state.remote_branch_sel = 0;
             state.base_branch = None;
             state.pipelines.clear();
             state.ci_error = None;
@@ -1448,7 +1461,7 @@ impl Controller {
             let Some(project) = state.selected_project() else {
                 return;
             };
-            let Some(branch) = state.branches.get(state.branch_sel) else {
+            let Some(branch) = state.selected_branch() else {
                 return;
             };
             (project.path.clone(), branch.name.clone())
@@ -1745,8 +1758,7 @@ impl Controller {
                 "HEAD".to_string()
             } else {
                 state
-                    .branches
-                    .get(state.branch_sel)
+                    .selected_branch()
                     .map(|branch| branch.name.clone())
                     .unwrap_or_else(|| "HEAD".to_string())
             };
@@ -1789,8 +1801,7 @@ impl Controller {
             message.revision == "HEAD"
         } else {
             state
-                .branches
-                .get(state.branch_sel)
+                .selected_branch()
                 .is_some_and(|branch| branch.name == message.revision)
         };
         if !revision_matches {
@@ -1844,33 +1855,44 @@ impl Controller {
         let proxy = self.app.proxy();
         let timer = self.app.set_timeout(Duration::from_millis(40), move |_cx| {
             std::thread::spawn(move || {
-                let (snapshot, last_commit, commits, stashes, branches, base, diff) =
-                    std::thread::scope(|scope| {
-                        let snapshot = project.then(|| scope.spawn(|| git::snapshot(&path).ok()));
-                        let last_commit = project.then(|| scope.spawn(|| git::last_commit(&path)));
-                        let commits = project.then(|| {
-                            scope.spawn(|| {
-                                git::commits_limit(&path, "HEAD", HISTORY_BATCH).unwrap_or_default()
-                            })
-                        });
-                        let stashes = project
-                            .then(|| scope.spawn(|| git::stashes(&path).unwrap_or_default()));
-                        let branches = project
-                            .then(|| scope.spawn(|| git::branches(&path).unwrap_or_default()));
-                        let base = project.then(|| scope.spawn(|| git::base_branch(&path)));
-                        let diff = file
-                            .as_ref()
-                            .map(|file| scope.spawn(|| git::diff(&path, file)));
-                        (
-                            snapshot.map(|handle| handle.join().expect("snapshot")),
-                            last_commit.map(|handle| handle.join().expect("last commit")),
-                            commits.map(|handle| handle.join().expect("commits")),
-                            stashes.map(|handle| handle.join().expect("stashes")),
-                            branches.map(|handle| handle.join().expect("branches")),
-                            base.map(|handle| handle.join().expect("base")),
-                            diff.map(|handle| handle.join().expect("diff")),
-                        )
+                let (
+                    snapshot,
+                    last_commit,
+                    commits,
+                    stashes,
+                    branches,
+                    remote_branches,
+                    base,
+                    diff,
+                ) = std::thread::scope(|scope| {
+                    let snapshot = project.then(|| scope.spawn(|| git::snapshot(&path).ok()));
+                    let last_commit = project.then(|| scope.spawn(|| git::last_commit(&path)));
+                    let commits = project.then(|| {
+                        scope.spawn(|| {
+                            git::commits_limit(&path, "HEAD", HISTORY_BATCH).unwrap_or_default()
+                        })
                     });
+                    let stashes =
+                        project.then(|| scope.spawn(|| git::stashes(&path).unwrap_or_default()));
+                    let branches =
+                        project.then(|| scope.spawn(|| git::branches(&path).unwrap_or_default()));
+                    let remote_branches = project
+                        .then(|| scope.spawn(|| git::remote_branches(&path).unwrap_or_default()));
+                    let base = project.then(|| scope.spawn(|| git::base_branch(&path)));
+                    let diff = file
+                        .as_ref()
+                        .map(|file| scope.spawn(|| git::diff(&path, file)));
+                    (
+                        snapshot.map(|handle| handle.join().expect("snapshot")),
+                        last_commit.map(|handle| handle.join().expect("last commit")),
+                        commits.map(|handle| handle.join().expect("commits")),
+                        stashes.map(|handle| handle.join().expect("stashes")),
+                        branches.map(|handle| handle.join().expect("branches")),
+                        remote_branches.map(|handle| handle.join().expect("remote branches")),
+                        base.map(|handle| handle.join().expect("base")),
+                        diff.map(|handle| handle.join().expect("diff")),
+                    )
+                });
                 let key = file.as_ref().map(|file| (file.path.clone(), file.staged));
                 let _ = proxy.send(Loaded {
                     path,
@@ -1879,6 +1901,7 @@ impl Controller {
                     commits,
                     stashes,
                     branches,
+                    remote_branches,
                     base: base.flatten(),
                     file: key,
                     diff,
@@ -1908,12 +1931,14 @@ impl Controller {
                 let snapshot = git::snapshot(&path).ok();
                 let last_commit = git::last_commit(&path);
                 let commits = git::commits_limit(&path, "HEAD", HISTORY_BATCH).ok();
+                let remote_branches = git::remote_branches(&path).ok();
                 let _ = proxy.send(Fetched {
                     path,
                     result,
                     snapshot,
                     last_commit,
                     commits,
+                    remote_branches,
                 });
             });
         });
@@ -1991,6 +2016,20 @@ impl Controller {
                     state.branch_sel = selected
                         .and_then(|name| branches.iter().position(|branch| branch.name == name))
                         .or_else(|| branches.iter().position(|branch| branch.current))
+                        .unwrap_or(0);
+                }
+                if let Some(remote_branches) = &loaded.remote_branches {
+                    let selected = state
+                        .remote_branches
+                        .get(state.remote_branch_sel)
+                        .map(|branch| branch.name.clone());
+                    state.remote_branches = remote_branches.clone();
+                    state.remote_branch_sel = selected
+                        .and_then(|name| {
+                            remote_branches
+                                .iter()
+                                .position(|branch| branch.name == name)
+                        })
                         .unwrap_or(0);
                 }
                 state.clamp_history_sel();
@@ -2078,6 +2117,20 @@ impl Controller {
                     if let Some(commits) = &fetched.commits {
                         state.commits = commits.clone();
                         state.loading = false;
+                    }
+                    if let Some(remote_branches) = &fetched.remote_branches {
+                        let selected = state
+                            .remote_branches
+                            .get(state.remote_branch_sel)
+                            .map(|branch| branch.name.clone());
+                        state.remote_branches = remote_branches.clone();
+                        state.remote_branch_sel = selected
+                            .and_then(|name| {
+                                remote_branches
+                                    .iter()
+                                    .position(|branch| branch.name == name)
+                            })
+                            .unwrap_or(0);
                     }
                     state.clamp_history_sel();
                     refresh_diff = state.working_tree_selected() && state.selected_file().is_some();
@@ -2437,21 +2490,32 @@ impl Controller {
         }
     }
 
+    fn select_branch_tab(&self, index: usize) {
+        let tab = BranchTab::from_index(index);
+        let mut state = self.state.borrow_mut();
+        if state.branch_tab == tab {
+            return;
+        }
+        state.branch_tab = tab;
+        let index = state.branch_index();
+        drop(state);
+        self.select_branch(index);
+    }
+
     fn select_branch(&self, index: usize) {
         let target = {
             let state = self.state.borrow();
             let Some(project) = state.selected_project() else {
                 return;
             };
-            let Some(branch) = state.branches.get(index) else {
-                return;
-            };
-            (project.path.clone(), branch.name.clone(), branch.current)
+            state
+                .active_branches()
+                .get(index)
+                .map(|branch| (project.path.clone(), branch.name.clone(), branch.current))
         };
-        let (path, branch, current) = target;
         {
             let mut state = self.state.borrow_mut();
-            state.branch_sel = index;
+            state.set_branch_index(index);
             state.history_sel = 0;
             state.history_offset = 0;
             state.ci_log = None;
@@ -2460,10 +2524,13 @@ impl Controller {
             state.preview_loading = false;
             state.preview_diff_loading = false;
             state.branch_commits.clear();
-            state.branch_loading = !current;
+            state.branch_loading = target.as_ref().is_some_and(|(_, _, current)| !current);
         }
         self.state.borrow_mut().clamp_history_sel();
         self.sync();
+        let Some((path, branch, current)) = target else {
+            return;
+        };
         if current {
             self.schedule_preview();
             return;
@@ -2489,8 +2556,7 @@ impl Controller {
                 == Some(message.path.as_path())
                 && !state.branch_current()
                 && state
-                    .branches
-                    .get(state.branch_sel)
+                    .selected_branch()
                     .is_some_and(|branch| branch.name == message.branch)
         };
         if !current {
@@ -2529,10 +2595,7 @@ impl Controller {
         };
         let head = {
             let state = self.state.borrow();
-            state
-                .branches
-                .get(state.branch_sel)
-                .map(|branch| branch.name.clone())
+            state.selected_branch().map(|branch| branch.name.clone())
         };
         let Some(head) = head else {
             return;
@@ -2682,10 +2745,13 @@ impl Controller {
     fn mark_base(&self) {
         let target = {
             let state = self.state.borrow();
+            if state.branch_tab != BranchTab::Local {
+                return;
+            }
             let Some(project) = state.selected_project() else {
                 return;
             };
-            let Some(branch) = state.branches.get(state.branch_sel) else {
+            let Some(branch) = state.selected_branch() else {
                 return;
             };
             (project.path.clone(), branch.name.clone())
@@ -2705,10 +2771,13 @@ impl Controller {
     fn merge_selected(self: &Rc<Self>) {
         let target = {
             let state = self.state.borrow();
+            if state.branch_tab != BranchTab::Local {
+                return;
+            }
             let Some(project) = state.selected_project() else {
                 return;
             };
-            let Some(branch) = state.branches.get(state.branch_sel) else {
+            let Some(branch) = state.selected_branch() else {
                 return;
             };
             let current = state
@@ -2772,13 +2841,17 @@ impl Controller {
             let Some(project) = state.selected_project() else {
                 return;
             };
-            let Some(branch) = state.branches.get(state.branch_sel) else {
+            let Some(branch) = state.selected_branch() else {
                 return;
             };
             if branch.current {
                 return;
             }
-            (project.path.clone(), branch.name.clone())
+            (
+                project.path.clone(),
+                branch.name.clone(),
+                state.branch_tab == BranchTab::Remote,
+            )
         };
         self.state
             .borrow_mut()
@@ -2786,7 +2859,11 @@ impl Controller {
         self.sync();
         let proxy = self.app.proxy();
         std::thread::spawn(move || {
-            let result = git::checkout(&target.0, &target.1);
+            let result = if target.2 {
+                git::checkout_remote(&target.0, &target.1)
+            } else {
+                git::checkout(&target.0, &target.1)
+            };
             let snapshot = git::snapshot(&target.0).ok();
             let last_commit = git::last_commit(&target.0);
             let commits = git::commits_limit(&target.0, "HEAD", HISTORY_BATCH).unwrap_or_default();
@@ -2837,6 +2914,7 @@ impl Controller {
             state.commits = message.commits.clone();
             state.branches = message.branches.clone();
             state.base_branch = message.base.clone();
+            state.branch_tab = BranchTab::Local;
             state.branch_sel = message
                 .branches
                 .iter()
@@ -2980,12 +3058,14 @@ impl Controller {
             let snapshot = git::snapshot(&path).ok();
             let last_commit = git::last_commit(&path);
             let commits = git::commits_limit(&path, "HEAD", HISTORY_BATCH).ok();
+            let remote_branches = git::remote_branches(&path).ok();
             let _ = proxy.send(Fetched {
                 path,
                 result,
                 snapshot,
                 last_commit,
                 commits,
+                remote_branches,
             });
         });
     }
@@ -3155,6 +3235,7 @@ impl Controller {
                 let mut state = self.state.borrow_mut();
                 state.branches = branches;
                 state.branch_sel = selected;
+                state.remote_branches = git::remote_branches(&path).unwrap_or_default();
                 state.base_branch = git::base_branch(&path);
             }
         }
@@ -3250,6 +3331,10 @@ impl Controller {
                     } else {
                         self.toggle_stage();
                     }
+                } else if self.branches_focused() && (key.matches("]") || key.matches("right")) {
+                    self.ui.branch_tabs.perform(TabSelectAction::MoveRight);
+                } else if self.branches_focused() && (key.matches("[") || key.matches("left")) {
+                    self.ui.branch_tabs.perform(TabSelectAction::MoveLeft);
                 } else if key.matches("d") {
                     self.ask_discard();
                 } else if key.matches("c") {

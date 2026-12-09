@@ -7,3 +7,6 @@ node_modules
 /sops
 .env
 /fp/target
+
+/work
+/mailctl

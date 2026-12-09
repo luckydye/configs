@@ -1,4 +1,4 @@
-use crate::state::{Confirm, HISTORY_ROWS, Nav, PROJECT_HISTORY_ROWS, Prompt, State};
+use crate::state::{BranchTab, Confirm, HISTORY_ROWS, Nav, PROJECT_HISTORY_ROWS, Prompt, State};
 use opentui::prelude::*;
 use opentui::widget::DiffColors;
 
@@ -78,6 +78,7 @@ pub struct Ui {
     pub projects_label: Text,
     pub branches_gap: Text,
     pub branches_label: Text,
+    pub branch_tabs: TabSelect,
     pub files_label: Text,
     pub files_gap: Text,
     pub commit_info: View,
@@ -126,6 +127,17 @@ pub fn build(app: &App) -> Ui {
     let projects_label = Text::new(app, "Projects").fg(theme.muted).height(1);
     let branches_gap = Text::new(app, "").height(1);
     let branches_label = Text::new(app, "Branches").fg(theme.muted).height(1);
+    let branch_tabs = TabSelect::new(app)
+        .options(["Local", "Remote"])
+        .tab_width(8)
+        .show_underline(false)
+        .show_description(false)
+        .show_arrows(false)
+        .wrap_selection(true)
+        .focusable(false)
+        .colors(theme.muted, Color::TRANSPARENT)
+        .focused_colors(theme.muted, Color::TRANSPARENT)
+        .selected_colors(theme.accent, Color::TRANSPARENT);
 
     let projects = Table::new(app)
         .set_columns([
@@ -184,6 +196,7 @@ pub fn build(app: &App) -> Ui {
         .child(&projects)
         .child(&branches_gap)
         .child(&branches_label)
+        .child(&branch_tabs)
         .child(&branches)
         .child(&review)
         .child(&commits_row);
@@ -358,6 +371,7 @@ pub fn build(app: &App) -> Ui {
         projects_label,
         branches_gap,
         branches_label,
+        branch_tabs,
         files_label,
         files_gap,
         commit_info,
@@ -430,6 +444,9 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
     ui.branches.visible(branches_visible);
     ui.branches_gap.visible(branches_visible);
     ui.branches_label.visible(branches_visible);
+    ui.branch_tabs
+        .visible(branches_visible)
+        .select(state.branch_tab.index());
     ui.review.visible(reviewing);
     ui.filter_row
         .visible(state.nav == Nav::Projects || reviewing);
@@ -706,11 +723,11 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
     };
     ui.commits_view.height(Length::Cells(rows as f32));
     if state.nav == Nav::Projects {
-        let branch_height = state.branches.len().clamp(1, 4);
+        let branch_height = state.active_branches().len().clamp(1, 4);
         let fixed = 1
             + 2
             + if branches_visible {
-                2 + branch_height
+                3 + branch_height
             } else {
                 0
             }
@@ -817,7 +834,7 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
     }
 
     let branch_rows: Vec<[String; 2]> = state
-        .branches
+        .active_branches()
         .iter()
         .map(|branch| {
             let base = state.base_branch.as_deref() == Some(branch.name.as_str());
@@ -834,7 +851,7 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
     let branch_count = branch_rows.len();
     ui.branches.set_rows(branch_rows);
     ui.branches
-        .select((branch_count > 0).then_some(state.branch_sel));
+        .select((branch_count > 0).then_some(state.branch_index()));
     ui.branches
         .grow(0.0)
         .height(Length::Cells(branch_count.clamp(1, 4) as f32));
@@ -1127,8 +1144,12 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
     {
         " j/k scroll · esc close log".to_string()
     } else if branches_focused && state.confirm.is_none() && state.prompt.is_none() {
-        " j/k · space checkout · ctrl-space base · ctrl-m merge · ctrl-v review · esc filter"
-            .to_string()
+        if state.branch_tab == BranchTab::Local {
+            " j/k · [ ] tabs · space checkout · ctrl-space base · ctrl-m merge · ctrl-v review · esc filter"
+        } else {
+            " j/k · [ ] tabs · space checkout · ctrl-v review · esc filter"
+        }
+        .to_string()
     } else if state.preview_active() {
         " j/k move · tab diff · esc back to history · read-only commit".to_string()
     } else {

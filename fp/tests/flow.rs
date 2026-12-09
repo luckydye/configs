@@ -1,6 +1,6 @@
 use fp::ci::Pipeline;
 use fp::controller::Controller;
-use fp::state::Nav;
+use fp::state::{BranchTab, Nav};
 use opentui::prelude::{MouseButton, MouseEventKind};
 use opentui::testing::TestApp;
 use std::fs;
@@ -73,6 +73,19 @@ fn modified(root: &Path) -> PathBuf {
     let repo = repo(root, "alpha");
     fs::write(repo.join("notes.txt"), "one\ntwo\n").expect("modify notes");
     fs::write(repo.join("fresh.txt"), "new\n").expect("write fresh");
+    repo
+}
+
+fn repo_with_remote(root: &Path, name: &str) -> PathBuf {
+    let bare = root.join(format!("{name}-remote.git"));
+    fs::create_dir_all(&bare).expect("bare dir");
+    git(&bare, &["init", "--bare", "-q"]);
+    let repo = repo(root, name);
+    git(
+        &repo,
+        &["remote", "add", "origin", bare.to_str().expect("bare path")],
+    );
+    git(&repo, &["push", "-q", "-u", "origin", "main"]);
     repo
 }
 
@@ -1163,7 +1176,7 @@ fn branches_panel_shows_four_rows_and_scrolls() {
         .position(|line| line.contains("History"))
         .expect("history label");
     assert!(end > start);
-    assert!(end - start <= 6, "{screen}");
+    assert!(end - start <= 7, "{screen}");
 
     let count = controller.state().borrow().branches.len();
     for _ in 0..count.saturating_sub(1) {
@@ -1177,6 +1190,69 @@ fn branches_panel_shows_four_rows_and_scrolls() {
     app.press("esc");
     app.press("ctrl+v");
     assert!(matches!(controller.state().borrow().nav, Nav::Review));
+}
+
+#[test]
+fn remote_tab_lists_and_checks_out_remote_branches() {
+    let root = TempRoot::new("remote-branches");
+    let repo = repo_with_remote(root.path(), "alpha");
+    git(&repo, &["checkout", "-qb", "feature/remote"]);
+    fs::write(repo.join("remote.txt"), "remote\n").expect("write remote");
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "remote work"]);
+    git(&repo, &["push", "-q", "-u", "origin", "feature/remote"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    git(&repo, &["branch", "-q", "-D", "feature/remote"]);
+
+    let (app, controller) = app_for(root.path());
+    app.press("tab");
+    let screen = app.render().text();
+    assert!(
+        screen.contains("Local") && screen.contains("Remote"),
+        "{screen}"
+    );
+
+    app.press("]");
+    assert_eq!(controller.state().borrow().branch_tab, BranchTab::Remote);
+    assert!(app.wait_until(Duration::from_secs(2), || {
+        let state = controller.state();
+        let state = state.borrow();
+        state
+            .branch_commits
+            .iter()
+            .any(|commit| commit.subject == "remote work")
+    }));
+    let screen = app.render().text();
+    assert!(screen.contains("origin/feature/remote"), "{screen}");
+    assert!(screen.contains("remote work"), "{screen}");
+
+    app.press("space");
+    assert!(app.wait_until(Duration::from_secs(2), || {
+        let state = controller.state();
+        let state = state.borrow();
+        state.branch_tab == BranchTab::Local
+            && state
+                .branches
+                .iter()
+                .any(|branch| branch.current && branch.name == "feature/remote")
+    }));
+    assert_eq!(
+        git(&repo, &["rev-parse", "--abbrev-ref", "HEAD"]).trim(),
+        "feature/remote"
+    );
+    assert_eq!(
+        git(
+            &repo,
+            &["rev-parse", "--abbrev-ref", "feature/remote@{upstream}"]
+        )
+        .trim(),
+        "origin/feature/remote"
+    );
+
+    app.press("[");
+    assert_eq!(controller.state().borrow().branch_tab, BranchTab::Remote);
+    app.press("[");
+    assert_eq!(controller.state().borrow().branch_tab, BranchTab::Local);
 }
 
 #[test]

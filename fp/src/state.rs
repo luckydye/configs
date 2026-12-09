@@ -10,6 +10,29 @@ pub enum Nav {
     Review,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BranchTab {
+    Local,
+    Remote,
+}
+
+impl BranchTab {
+    pub fn index(self) -> usize {
+        match self {
+            Self::Local => 0,
+            Self::Remote => 1,
+        }
+    }
+
+    pub fn from_index(index: usize) -> Self {
+        if index == 1 {
+            Self::Remote
+        } else {
+            Self::Local
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub enum HistoryTarget {
     WorkingTree,
@@ -434,8 +457,11 @@ pub struct State {
     pub diff: String,
     pub diff_label: String,
     pub nav: Nav,
+    pub branch_tab: BranchTab,
     pub branches: Vec<Branch>,
     pub branch_sel: usize,
+    pub remote_branches: Vec<Branch>,
+    pub remote_branch_sel: usize,
     pub commits: Vec<Commit>,
     pub branch_commits: Vec<Commit>,
     pub branch_loading: bool,
@@ -475,8 +501,11 @@ impl State {
             diff: String::new(),
             diff_label: String::new(),
             nav: Nav::Projects,
+            branch_tab: BranchTab::Local,
             branches: Vec::new(),
             branch_sel: 0,
+            remote_branches: Vec::new(),
+            remote_branch_sel: 0,
             commits: Vec::new(),
             branch_commits: Vec::new(),
             branch_loading: false,
@@ -514,11 +543,42 @@ impl State {
         self.visible.get(self.project_sel).copied()
     }
 
+    pub fn active_branches(&self) -> &[Branch] {
+        match self.branch_tab {
+            BranchTab::Local => &self.branches,
+            BranchTab::Remote => &self.remote_branches,
+        }
+    }
+
+    pub fn branch_index(&self) -> usize {
+        match self.branch_tab {
+            BranchTab::Local => self.branch_sel,
+            BranchTab::Remote => self.remote_branch_sel,
+        }
+    }
+
+    pub fn set_branch_index(&mut self, index: usize) {
+        let len = self.active_branches().len();
+        let index = if len == 0 { 0 } else { index.min(len - 1) };
+        match self.branch_tab {
+            BranchTab::Local => self.branch_sel = index,
+            BranchTab::Remote => self.remote_branch_sel = index,
+        }
+    }
+
+    pub fn selected_branch(&self) -> Option<&Branch> {
+        self.active_branches().get(self.branch_index())
+    }
+
     pub fn branch_current(&self) -> bool {
-        self.branches
-            .get(self.branch_sel)
-            .map(|branch| branch.current)
-            .unwrap_or(true)
+        match self.branch_tab {
+            BranchTab::Local => self
+                .branches
+                .get(self.branch_sel)
+                .map(|branch| branch.current)
+                .unwrap_or(true),
+            BranchTab::Remote => false,
+        }
     }
 
     pub fn history_commits(&self) -> &[Commit] {
