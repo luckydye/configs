@@ -10,7 +10,7 @@ Built with [OpenTUI](https://opentui.com) for Rust. The UI uses the terminal pal
 cfg build-fp
 ```
 
-This downloads the pinned OpenTUI native archive into `~/.cache/fp` and builds `target/release/fp`. `bin/bin/fp` runs that binary and sets `FP_SESSION` to the sibling `bin/bin/fp-session` script.
+This downloads the pinned OpenTUI native archive into `~/.cache/fp` and builds `target/release/fp`. `bin/bin/fp` runs that binary and sets `FP_SESSION` to the sibling `bin/bin/fp-session` script, plus `FP_STOP_SESSION` to `bin/bin/fp-session-stop` when it exists.
 
 The binary has an agent-friendly CLI. Commands that inspect a repository emit JSON; `--list` defaults to TSV and emits JSON with `--json`.
 

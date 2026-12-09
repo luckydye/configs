@@ -1,0 +1,9 @@
+#!/bin/bash
+
+project=$1
+if [ -z "$project" ]; then
+	echo "usage: fp-session-stop <project>" >&2
+	exit 2
+fi
+
+vm stop "$(basename "$project")"
