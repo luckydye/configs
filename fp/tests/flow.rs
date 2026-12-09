@@ -301,6 +301,39 @@ fn enter_starts_the_session_without_leaving_the_tui() {
 }
 
 #[test]
+fn project_actions_stop_the_session_without_leaving_the_tui() {
+    let root = TempRoot::new("stop-session");
+    let repo = repo(root.path(), "alpha");
+    let marker = root.path().join("stopped");
+    let script = root.path().join("stop.sh");
+    fs::write(
+        &script,
+        format!("#!/bin/sh\nprintf '%s' \"$1\" > '{}'\n", marker.display()),
+    )
+    .expect("write stop script");
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("chmod stop script");
+
+    // SAFETY: no other test reads or writes FP_STOP_SESSION.
+    unsafe { std::env::set_var("FP_STOP_SESSION", &script) };
+    let (app, _controller) = app_for(root.path());
+    app.press("ctrl+k");
+    app.type_text("stop session");
+    app.press("enter");
+
+    assert!(!app.is_quitting());
+    assert!(
+        app.wait_until(Duration::from_secs(2), || marker.exists()),
+        "stop script did not run"
+    );
+    assert_eq!(
+        fs::read_to_string(&marker).expect("read stop marker"),
+        repo.to_string_lossy()
+    );
+    // SAFETY: no other test reads or writes FP_STOP_SESSION.
+    unsafe { std::env::remove_var("FP_STOP_SESSION") };
+}
+
+#[test]
 fn arrows_move_the_projects_while_the_filter_has_focus() {
     let root = TempRoot::new("filter-nav");
     repo(root.path(), "alpha");
@@ -1331,6 +1364,71 @@ fn branch_panel_merges_the_selected_branch() {
         git(&repo, &["log", "-1", "--pretty=%s"]).trim(),
         "merge feature into main"
     );
+}
+
+#[test]
+fn branch_panel_creates_a_local_branch() {
+    let root = TempRoot::new("branch-new");
+    let repo = repo(root.path(), "alpha");
+
+    let (app, controller) = app_for(root.path());
+    app.press("tab");
+    app.press("b");
+    app.type_text("feature");
+    app.press("enter");
+
+    assert!(git(&repo, &["branch", "--format=%(refname:short)"]).contains("feature"));
+    let state = controller.state();
+    let state = state.borrow();
+    assert!(state.branches.iter().any(|branch| branch.name == "feature"));
+    assert!(
+        state
+            .branches
+            .iter()
+            .any(|branch| branch.name == "feature" && branch.current)
+    );
+}
+
+#[test]
+fn branch_panel_deletes_the_selected_branch() {
+    let root = TempRoot::new("branch-delete");
+    let repo = repo(root.path(), "alpha");
+    git(&repo, &["checkout", "-qb", "feature"]);
+    fs::write(repo.join("feature.txt"), "feature\n").expect("write feature");
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "feature work"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    git(&repo, &["merge", "-q", "--no-ff", "-m", "merge feature", "feature"]);
+
+    let (app, controller) = app_for(root.path());
+    app.press("tab");
+    let (current, feature) = {
+        let state = controller.state();
+        let state = state.borrow();
+        (
+            state
+                .branches
+                .iter()
+                .position(|branch| branch.current)
+                .expect("current"),
+            state
+                .branches
+                .iter()
+                .position(|branch| branch.name == "feature")
+                .expect("feature"),
+        )
+    };
+    let key = if feature < current { "k" } else { "j" };
+    for _ in 0..current.abs_diff(feature) {
+        app.press(key);
+    }
+    app.press("D");
+    assert!(app.render().text().contains("Delete branch feature?"));
+    app.press("enter");
+
+    let state = controller.state();
+    let state = state.borrow();
+    assert!(state.branches.iter().all(|branch| branch.name != "feature"));
 }
 
 #[test]

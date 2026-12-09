@@ -116,6 +116,8 @@ GITLAB CI
 ENVIRONMENT
   FP_ROOT       Directory scanned for repositories (default: ~/source, depth 2).
   FP_SESSION    Session command run by the TUI's Enter action.
+  FP_STOP_SESSION
+                Session stop command offered in the project actions.
   GITLAB_TOKEN  Personal or project access token with read_api scope.
   GITLAB_URL    Override the GitLab web origin derived from the remote.
 

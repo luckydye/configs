@@ -46,6 +46,42 @@ pub struct SessionResult {
     pub result: Result<String, String>,
 }
 
+#[derive(Clone, Copy)]
+enum SessionAction {
+    Start,
+    Stop,
+}
+
+impl SessionAction {
+    fn env(self) -> &'static str {
+        match self {
+            Self::Start => "FP_SESSION",
+            Self::Stop => "FP_STOP_SESSION",
+        }
+    }
+
+    fn starting(self) -> &'static str {
+        match self {
+            Self::Start => "starting",
+            Self::Stop => "stopping",
+        }
+    }
+
+    fn started(self) -> &'static str {
+        match self {
+            Self::Start => "started",
+            Self::Stop => "stopped",
+        }
+    }
+
+    fn verb(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::Stop => "stop",
+        }
+    }
+}
+
 pub struct CiLoaded {
     pub path: PathBuf,
     pub result: Result<Vec<ci::Pipeline>, String>,
@@ -376,7 +412,7 @@ impl Controller {
         controller
             .ui
             .commit
-            .on_submit(move |_cx, text| c.commit(text));
+            .on_submit(move |_cx, text| c.submit_prompt(text));
 
         let c = controller.clone();
         controller
@@ -635,6 +671,7 @@ impl Controller {
         self.close_palette();
         match action {
             PaletteAction::OpenSession => self.launch(),
+            PaletteAction::StopSession => self.stop_session(),
             PaletteAction::Stage => self.toggle_stage(),
             PaletteAction::Discard => self.ask_discard(),
             PaletteAction::Commit => self.open_commit(false),
@@ -644,6 +681,8 @@ impl Controller {
             PaletteAction::ReloadReview => self.reload_review(),
             PaletteAction::Checkout => self.checkout_selected(),
             PaletteAction::Merge => self.merge_selected(),
+            PaletteAction::NewBranch => self.open_new_branch(),
+            PaletteAction::DeleteBranch => self.ask_delete_branch(),
             PaletteAction::MarkBase => self.mark_base(),
             PaletteAction::CopyCommitHash => {
                 let Some(hash) = commit_hash else {
@@ -689,6 +728,11 @@ impl Controller {
                         A::OpenSession,
                         format!("open session · {}", project.label),
                         "enter",
+                    ));
+                    entries.push(PaletteEntry::new(
+                        A::StopSession,
+                        format!("stop session · {}", project.label),
+                        "",
                     ));
                 }
                 entries.push(PaletteEntry::new(A::Fetch, "fetch", "f"));
@@ -754,6 +798,9 @@ impl Controller {
                 entries.push(PaletteEntry::new(A::Pull, "pull", "p"));
                 entries.push(PaletteEntry::new(A::Push, "push", "P"));
                 entries.push(PaletteEntry::new(A::Review, "review branch", "ctrl-v"));
+                if state.branch_tab == BranchTab::Local {
+                    entries.push(PaletteEntry::new(A::NewBranch, "new local branch", "b"));
+                }
                 if state.branch_tab == BranchTab::Local
                     && let Some(branch) = state.selected_branch()
                 {
@@ -780,6 +827,13 @@ impl Controller {
                             A::Merge,
                             format!("merge {} into {target}", branch.name),
                             "ctrl-m",
+                        ));
+                    }
+                    if !branch.current {
+                        entries.push(PaletteEntry::new(
+                            A::DeleteBranch,
+                            format!("delete {}", branch.name),
+                            "D",
                         ));
                     }
                 }
@@ -944,6 +998,7 @@ impl Controller {
         match confirm {
             Some(Confirm::Discard(index)) => self.discard(index),
             Some(Confirm::DropStash(index)) => self.drop_stash(index),
+            Some(Confirm::DeleteBranch(branch)) => self.delete_branch(branch),
             None => {}
         }
         self.sync();
@@ -2232,28 +2287,38 @@ impl Controller {
     }
 
     fn launch(&self) {
+        self.run_session(SessionAction::Start);
+    }
+
+    fn stop_session(&self) {
+        self.run_session(SessionAction::Stop);
+    }
+
+    fn run_session(&self, action: SessionAction) {
         let Some(path) = self.current_repo() else {
             return;
         };
         if !self.launching.borrow_mut().insert(path.clone()) {
             self.state
                 .borrow_mut()
-                .message("session already starting…", false);
+                .message(format!("session already {}…", action.starting()), false);
             self.sync();
             return;
         }
-        let script = match std::env::var("FP_SESSION") {
+        let script = match std::env::var(action.env()) {
             Ok(script) => script,
             Err(_) => {
                 self.launching.borrow_mut().remove(&path);
                 self.state
                     .borrow_mut()
-                    .message("FP_SESSION is not set", true);
+                    .message(format!("{} is not set", action.env()), true);
                 self.sync();
                 return;
             }
         };
-        self.state.borrow_mut().message("starting session…", false);
+        self.state
+            .borrow_mut()
+            .message(format!("{} session…", action.starting()), false);
         self.sync();
         let proxy = self.app.proxy();
         std::thread::spawn(move || {
@@ -2261,7 +2326,7 @@ impl Controller {
                 Ok(output) if output.status.success() => {
                     let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
                     if text.is_empty() {
-                        Ok(format!("session started · {}", path.display()))
+                        Ok(format!("session {} · {}", action.started(), path.display()))
                     } else {
                         Ok(text)
                     }
@@ -2274,7 +2339,7 @@ impl Controller {
                         Err(text)
                     }
                 }
-                Err(error) => Err(format!("start session: {error}")),
+                Err(error) => Err(format!("{} session: {error}", action.verb())),
             };
             let _ = proxy.send(SessionResult { path, result });
         });
@@ -2295,6 +2360,16 @@ impl Controller {
             return;
         }
         self.state.borrow_mut().prompt = Some(Prompt::Commit { amend });
+        self.ui.commit.set_value("");
+        self.sync();
+        self.ui.commit.focus();
+    }
+
+    fn open_new_branch(&self) {
+        if self.current_repo().is_none() {
+            return;
+        }
+        self.state.borrow_mut().prompt = Some(Prompt::NewBranch);
         self.ui.commit.set_value("");
         self.sync();
         self.ui.commit.focus();
@@ -2384,6 +2459,14 @@ impl Controller {
             controller.state.borrow_mut().message(text, error);
             controller.refresh_path(&repo, None);
         });
+    }
+
+    fn submit_prompt(self: &Rc<Self>, text: &str) {
+        match self.state.borrow().prompt {
+            Some(Prompt::Commit { .. } | Prompt::SquashCommit) => self.commit(text),
+            Some(Prompt::NewBranch) => self.create_branch(text),
+            Some(Prompt::Command) | None => {}
+        }
     }
 
     fn commit(self: &Rc<Self>, text: &str) {
@@ -2611,6 +2694,13 @@ impl Controller {
             self.report("no default branch (main or develop)", true);
             return;
         };
+        let summary = match git::review_summary(&repo, &base, &head) {
+            Ok(summary) => summary,
+            Err(error) => {
+                self.report(error, true);
+                return;
+            }
+        };
         match git::review_files(&repo, &base, &head) {
             Ok(files) => {
                 let mut state = self.state.borrow_mut();
@@ -2623,6 +2713,9 @@ impl Controller {
                     selected: 0,
                     diff: String::new(),
                     diff_label: String::new(),
+                    authors: summary.authors,
+                    additions: summary.additions,
+                    deletions: summary.deletions,
                 };
                 review.apply_filter("");
                 state.review = Some(review);
@@ -2655,6 +2748,13 @@ impl Controller {
                 review.head.clone(),
             )
         };
+        let summary = match git::review_summary(&repo, &base, &head) {
+            Ok(summary) => summary,
+            Err(error) => {
+                self.report(error, true);
+                return;
+            }
+        };
         match git::review_files(&repo, &base, &head) {
             Ok(files) => {
                 let mut state = self.state.borrow_mut();
@@ -2665,6 +2765,9 @@ impl Controller {
                     .and_then(|review| review.selected_file().map(|file| file.path.clone()));
                 if let Some(review) = state.review.as_mut() {
                     review.files = files;
+                    review.authors = summary.authors;
+                    review.additions = summary.additions;
+                    review.deletions = summary.deletions;
                     review.apply_filter(&filter);
                     if let Some(path) = selected {
                         review.select_file(&path);
@@ -2832,6 +2935,123 @@ impl Controller {
                     controller.sync();
                 }
             }
+        });
+    }
+
+    fn create_branch(self: &Rc<Self>, name: &str) {
+        if !matches!(self.state.borrow().prompt, Some(Prompt::NewBranch)) {
+            return;
+        }
+        let name = name.trim().to_string();
+        self.state.borrow_mut().prompt = None;
+        if name.is_empty() {
+            self.sync();
+            self.ui.branches.focus();
+            self.sync();
+            return;
+        }
+        let Some(repo) = self.current_repo() else {
+            self.sync();
+            return;
+        };
+        self.state
+            .borrow_mut()
+            .message(format!("creating {name}…"), false);
+        self.sync();
+        self.suspend(move |controller| {
+            let result = git::create_branch(&repo, &name);
+            let branches = git::branches(&repo);
+            match result {
+                Ok(summary) => {
+                    let branches = match branches {
+                        Ok(branches) => branches,
+                        Err(error) => {
+                            controller.state.borrow_mut().message(error, true);
+                            controller.sync();
+                            return;
+                        }
+                    };
+                    {
+                        let mut state = controller.state.borrow_mut();
+                        state.branch_tab = BranchTab::Local;
+                        state.branch_sel =
+                            branches.iter().position(|branch| branch.name == name).unwrap_or(0);
+                        state.branches = branches;
+                        state.branch_commits.clear();
+                        state.branch_loading = false;
+                        state.history_sel = 0;
+                        state.history_offset = 0;
+                        state.message(summary, false);
+                    }
+                    controller.refresh_path(&repo, None);
+                    controller.ui.branches.focus();
+                    controller.sync();
+                }
+                Err(error) => {
+                    controller.state.borrow_mut().message(error, true);
+                    controller.sync();
+                }
+            }
+        });
+    }
+
+    fn ask_delete_branch(&self) {
+        let branch = {
+            let state = self.state.borrow();
+            if state.branch_tab != BranchTab::Local {
+                return;
+            }
+            let Some(branch) = state.selected_branch() else {
+                return;
+            };
+            if branch.current {
+                return;
+            }
+            branch.name.clone()
+        };
+        self.state.borrow_mut().confirm = Some(Confirm::DeleteBranch(branch));
+        self.sync();
+    }
+
+    fn delete_branch(self: &Rc<Self>, branch: String) {
+        let Some(repo) = self.current_repo() else {
+            return;
+        };
+        self.state
+            .borrow_mut()
+            .message(format!("deleting {branch}…"), false);
+        self.sync();
+        self.suspend(move |controller| {
+            let result = git::delete_branch(&repo, &branch);
+            let branches = git::branches(&repo);
+            match result {
+                Ok(summary) => {
+                    let clear_base =
+                        controller.state.borrow().base_branch.as_deref() == Some(&branch);
+                    if clear_base {
+                        let _ = git::clear_base_branch(&repo);
+                    }
+                    {
+                        let mut state = controller.state.borrow_mut();
+                        state.message(summary, false);
+                        if clear_base {
+                            state.base_branch = None;
+                        }
+                        if let Ok(branches) = branches {
+                            state.branches = branches;
+                            state.branch_sel =
+                                state.branch_sel.min(state.branches.len().saturating_sub(1));
+                            state.branch_commits.clear();
+                            state.branch_loading = false;
+                            state.history_sel = 0;
+                            state.history_offset = 0;
+                        }
+                    }
+                    controller.refresh_branch_commits();
+                }
+                Err(error) => controller.state.borrow_mut().message(error, true),
+            }
+            controller.refresh_path(&repo, None);
         });
     }
 
@@ -3335,6 +3555,10 @@ impl Controller {
                     self.ui.branch_tabs.perform(TabSelectAction::MoveRight);
                 } else if self.branches_focused() && (key.matches("[") || key.matches("left")) {
                     self.ui.branch_tabs.perform(TabSelectAction::MoveLeft);
+                } else if self.branches_focused() && key.matches("b") {
+                    self.open_new_branch();
+                } else if self.branches_focused() && key.matches("D") {
+                    self.ask_delete_branch();
                 } else if key.matches("d") {
                     self.ask_discard();
                 } else if key.matches("c") {

@@ -158,6 +158,9 @@ pub struct Review {
     pub selected: usize,
     pub diff: String,
     pub diff_label: String,
+    pub authors: Vec<String>,
+    pub additions: u64,
+    pub deletions: u64,
 }
 
 impl Review {
@@ -208,13 +211,15 @@ pub enum Prompt {
         amend: bool,
     },
     SquashCommit,
+    NewBranch,
     Command,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Confirm {
     Discard(usize),
     DropStash(usize),
+    DeleteBranch(String),
 }
 
 pub struct Message {
@@ -225,6 +230,7 @@ pub struct Message {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PaletteAction {
     OpenSession,
+    StopSession,
     Stage,
     Discard,
     Commit,
@@ -234,6 +240,8 @@ pub enum PaletteAction {
     ReloadReview,
     Checkout,
     Merge,
+    NewBranch,
+    DeleteBranch,
     MarkBase,
     CopyCommitHash,
     PopStash(usize),

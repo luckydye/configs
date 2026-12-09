@@ -784,6 +784,31 @@ pub fn review_patch(repo: &Path, base: &str, head: &str) -> Result<String, Strin
     run(repo, &["--no-pager", "diff", "--no-color", &range])
 }
 
+#[derive(Clone, Debug)]
+pub struct ReviewSummary {
+    pub authors: Vec<String>,
+    pub additions: u64,
+    pub deletions: u64,
+}
+
+/// Authors of the commits under review and the total changed lines.
+pub fn review_summary(repo: &Path, base: &str, head: &str) -> Result<ReviewSummary, String> {
+    let range = format!("{base}..{head}");
+    let output = run(repo, &["log", "--no-merges", "--format=%aN", &range])?;
+    let mut authors: Vec<String> = Vec::new();
+    for author in output.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        if !authors.iter().any(|known| known == author) {
+            authors.push(author.to_string());
+        }
+    }
+    let stats = review_stats(repo, base, head)?;
+    Ok(ReviewSummary {
+        authors,
+        additions: stats.values().filter_map(|stat| stat.additions).sum(),
+        deletions: stats.values().filter_map(|stat| stat.deletions).sum(),
+    })
+}
+
 /// Additions and deletions per file. Binary files have no counts.
 pub fn review_stats(
     repo: &Path,
@@ -885,6 +910,20 @@ pub fn clear_base_branch(repo: &Path) -> Result<(), String> {
 pub fn merge_squash(repo: &Path, branch: &str) -> Result<String, String> {
     run(repo, &["merge", "--squash", branch])?;
     Ok(format!("squashed {branch}"))
+}
+
+pub fn delete_branch(repo: &Path, branch: &str) -> Result<String, String> {
+    let output = run(repo, &["branch", "-d", "--", branch])?;
+    Ok(if output.trim().is_empty() {
+        format!("deleted {branch}")
+    } else {
+        first_line(&output)
+    })
+}
+
+pub fn create_branch(repo: &Path, branch: &str) -> Result<String, String> {
+    run(repo, &["switch", "-c", branch])?;
+    Ok(format!("switched to new branch {branch}"))
 }
 
 pub fn staged_stat(repo: &Path) -> Result<String, String> {

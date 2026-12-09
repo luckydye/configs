@@ -417,6 +417,16 @@ fn pipeline_badge(status: &str, theme: &Theme) -> (&'static str, Color) {
     }
 }
 
+/// Up to three author names, with a count for the rest.
+fn author_summary(authors: &[String]) -> String {
+    const SHOWN: usize = 3;
+    if authors.len() <= SHOWN {
+        authors.join(", ")
+    } else {
+        format!("{}, +{}", authors[..SHOWN].join(", "), authors.len() - SHOWN)
+    }
+}
+
 fn branch_color(branch: &str, current: &str, theme: &Theme) -> Color {
     if branch.is_empty() || branch == current {
         return theme.accent;
@@ -983,7 +993,7 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
             .selected_project()
             .map(|project| project.label.clone())
             .unwrap_or_default();
-        vec![
+        let mut spans = vec![
             format!("{project} ").fg(theme.foreground),
             "review ".fg(theme.muted),
             format!("{}...{}", review.base, review.head).fg(theme.accent),
@@ -993,7 +1003,15 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
                 if review.files.len() == 1 { "" } else { "s" }
             )
             .fg(theme.muted),
-        ]
+            " · ".fg(theme.muted),
+            format!("+{}", review.additions).fg(theme.success),
+            format!(" −{}", review.deletions).fg(theme.error),
+        ];
+        if !review.authors.is_empty() {
+            spans.push(" · ".fg(theme.muted));
+            spans.push(author_summary(&review.authors).fg(theme.foreground));
+        }
+        spans
     } else {
         match state.selected_project() {
             Some(project) => {
@@ -1051,7 +1069,7 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
         .visible(state.palette.is_some() || state.confirm.is_some());
     ui.palette.visible(state.palette.is_some());
     ui.confirm_overlay.visible(state.confirm.is_some());
-    if let Some(confirm) = state.confirm {
+    if let Some(confirm) = state.confirm.clone() {
         let question = match confirm {
             Confirm::Discard(index) => {
                 let path = state
@@ -1069,6 +1087,7 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
                     .unwrap_or("this stash");
                 format!("Drop {reference}?")
             }
+            Confirm::DeleteBranch(branch) => format!("Delete branch {branch}?"),
         };
         ui.confirm_text.set_text(question);
     }
@@ -1139,6 +1158,7 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
             Prompt::SquashCommit => {
                 " enter: commit squash merge · esc: cancel (changes stay staged)".to_string()
             }
+            Prompt::NewBranch => " enter: create branch from HEAD · esc: cancel".to_string(),
             Prompt::Command => " enter: run command · esc: cancel".to_string(),
         }
     } else if state.ci_log.is_some()
@@ -1149,7 +1169,7 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
         " j/k scroll · esc close log".to_string()
     } else if branches_focused && state.confirm.is_none() && state.prompt.is_none() {
         if state.branch_tab == BranchTab::Local {
-            " j/k · [ ] tabs · space checkout · ctrl-space base · ctrl-m merge · ctrl-v review · esc filter"
+            " j/k · [ ] tabs · b new · space checkout · ctrl-space base · ctrl-m merge · D delete · ctrl-v review · esc filter"
         } else {
             " j/k · [ ] tabs · space checkout · ctrl-v review · esc filter"
         }
@@ -1171,8 +1191,13 @@ pub fn sync(app: &App, ui: &Ui, state: &State) {
 
     ui.commit_row.visible(matches!(
         state.prompt,
-        Some(Prompt::Commit { .. } | Prompt::SquashCommit)
+        Some(Prompt::Commit { .. } | Prompt::SquashCommit | Prompt::NewBranch)
     ));
+    ui.commit.placeholder(if matches!(state.prompt, Some(Prompt::NewBranch)) {
+        "new branch name"
+    } else {
+        "commit message"
+    });
     ui.command_row
         .visible(matches!(state.prompt, Some(Prompt::Command)));
     ui.prompt_gap.visible(state.prompt.is_some());

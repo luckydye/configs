@@ -90,7 +90,7 @@ Clicking a working tree, stash, or commit row also selects it and previews its d
 
 Destructive actions ask in a centered prompt: `enter` confirms, `esc` cancels. There are no `y`/`n` confirmations.
 
-`enter` opens the selected project from any panel in the project view. The session command (`FP_SESSION`) runs in the background while fp stays open; its progress and result appear in the header, and the UI remains usable while the VM/Rex session starts.
+`enter` opens the selected project from any panel in the project view. The session command (`FP_SESSION`) runs in the background while fp stays open; its progress and result appear in the header, and the UI remains usable while the VM/Rex session starts. The project actions (`ctrl-k`) also offer `stop session`, which runs `FP_STOP_SESSION` with the same path.
 
 With the changes or diff panel focused:
 
@@ -135,7 +135,7 @@ The project list and its statuses are cached in `~/.cache/fp`, so `fp` opens ful
 - `fp: Open Picker` — opens the fp TUI in a new terminal window.
 - `fp: Open Session…` — picks a project and starts its VM/Rex session.
 - `fp: Open Terminal…` — picks a project and opens a local terminal there.
-- `fp: Git Actions…` — picks a project, then fetch, pull, push, stage, unstage, commit, amend, stash, checkout a branch, open a session, or open a terminal.
+- `fp: Git Actions…` — picks a project, then fetch, pull, push, stage, unstage, commit, amend, stash, checkout a branch, open or stop a session, or open a terminal.
 
 Run `rex config reload` after changing the Lua file. `fp --list` prints the project list as tab-separated rows (`path`, label, branch, changes, last commit), which the Rex actions use.
 
@@ -168,3 +168,4 @@ fp ci log --job 123 --follow
 
 - `FP_ROOT` — directory scanned for repositories (default `~/source`, depth 2).
 - `FP_SESSION` — script invoked with the selected project path (set by `bin/bin/fp`).
+- `FP_STOP_SESSION` — script invoked with the selected project path by the `stop session` project action.

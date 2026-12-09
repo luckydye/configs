@@ -9,4 +9,8 @@ if [ ! -x "$bin" ]; then
 fi
 
 here=$(cd "$(dirname "$0")" && pwd)
-FP_SESSION="$here/fp-session" exec "$bin" "$@"
+export FP_SESSION="$here/fp-session"
+if [ -z "${FP_STOP_SESSION:-}" ] && [ -x "$here/fp-session-stop" ]; then
+	export FP_STOP_SESSION="$here/fp-session-stop"
+fi
+exec "$bin" "$@"
