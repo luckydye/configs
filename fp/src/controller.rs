@@ -702,7 +702,7 @@ impl Controller {
             PaletteAction::StashAll => self.stash_push(),
             PaletteAction::Fetch => self.run_project_action(git::fetch, "fetch"),
             PaletteAction::Pull => self.run_project_action(git::pull, "pull"),
-            PaletteAction::Push => self.run_project_action(git::push, "push"),
+            PaletteAction::Push => self.push_selected(),
             PaletteAction::FocusChanges => {
                 self.ui.files.focus();
                 self.sync();
@@ -919,7 +919,7 @@ impl Controller {
                 return;
             }
             if key.matches("shift+p") || key.matches("P") {
-                self.run_project_action(git::push, "push");
+                self.push_selected();
                 cx.stop_propagation();
                 return;
             }
@@ -3260,7 +3260,11 @@ impl Controller {
         }
     }
 
-    fn run_project_action(&self, action: fn(&Path) -> Result<String, String>, label: &str) {
+    fn run_project_action(
+        &self,
+        action: impl Fn(&Path) -> Result<String, String> + Send + 'static,
+        label: &str,
+    ) {
         let Some(path) = self.current_repo() else {
             return;
         };
@@ -3289,6 +3293,22 @@ impl Controller {
                 remote_branches,
             });
         });
+    }
+
+    /// Pushes the branch selected in the branches panel, or the checked-out branch
+    /// when no other local branch is selected.
+    fn push_selected(&self) {
+        let branch = {
+            let state = self.state.borrow();
+            match state.branch_tab {
+                BranchTab::Local => state
+                    .selected_branch()
+                    .filter(|branch| !branch.current)
+                    .map(|branch| branch.name.clone()),
+                BranchTab::Remote => None,
+            }
+        };
+        self.run_project_action(move |repo| git::push(repo, branch.as_deref()), "push");
     }
 
     fn refresh_current(&self, keep: Option<String>) {
@@ -3581,7 +3601,7 @@ impl Controller {
                 } else if key.matches("p") {
                     self.run_project_action(git::pull, "pull");
                 } else if key.matches("P") {
-                    self.run_project_action(git::push, "push");
+                    self.push_selected();
                 } else if key.matches("esc") {
                     if self.branches_focused() {
                         self.ui.filter.focus();

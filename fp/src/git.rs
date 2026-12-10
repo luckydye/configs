@@ -712,8 +712,18 @@ pub fn pull(repo: &Path) -> Result<String, String> {
     })
 }
 
-pub fn push(repo: &Path) -> Result<String, String> {
-    let output = run(repo, &["push"])?;
+pub fn push(repo: &Path, branch: Option<&str>) -> Result<String, String> {
+    let output = match branch {
+        Some(branch) => {
+            let remote = run(repo, &["config", "--get", &format!("branch.{branch}.remote")])
+                .ok()
+                .map(|remote| remote.trim().to_string())
+                .filter(|remote| !remote.is_empty())
+                .unwrap_or_else(|| "origin".to_string());
+            run(repo, &["push", &remote, branch])?
+        }
+        None => run(repo, &["push"])?,
+    };
     Ok(if output.trim().is_empty() {
         "pushed".to_string()
     } else {
