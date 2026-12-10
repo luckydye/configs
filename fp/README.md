@@ -59,7 +59,7 @@ Projects are ordered by the newest commit on any local branch. A rule separates 
 
 Changes are shown as a compacted path tree (`src/deep/inner` collapses into one row). Files stay in stable path order when staged or unstaged. There are no separate Staged and Unstaged sections: a filled dot before the status marks a staged file or directory. Directories can be staged or unstaged as a whole, and only the basename is shown under its directory.
 
-Selection never blocks the UI: the list and files come from the cached snapshot immediately, then the project's status, commits, and the selected file's diff refresh in the background after a short debounce. A project left selected for two seconds gets a background `git fetch`; ahead/behind and the project list update when it finishes.
+Selection never blocks the UI: the list and files come from the cached snapshot immediately, then the project's status, commits, and the selected file's diff refresh in the background after a short debounce. While a project is selected, its status is re-read once a second, so commits, checkouts, and working-tree changes made in another terminal show up without switching focus. A project left selected for two seconds gets a background `git fetch`; ahead/behind and the project list update when it finishes.
 
 ## Keys
 

@@ -157,6 +157,32 @@ fn commit_typed_message() {
 }
 
 #[test]
+fn commits_from_outside_fp_refresh_the_project() {
+    let root = TempRoot::new("outside-commit");
+    let repo = modified(root.path());
+    let (app, controller) = app_for(root.path());
+
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "outside commit"]);
+
+    let refreshed = app.wait_until(Duration::from_secs(5), || {
+        app.advance(Duration::from_millis(250));
+        let state = controller.state();
+        let state = state.borrow();
+        state
+            .commits
+            .first()
+            .is_some_and(|commit| commit.subject == "outside commit")
+    });
+    assert!(refreshed, "history did not pick up the outside commit");
+
+    let state = controller.state();
+    let state = state.borrow();
+    assert_eq!(state.projects[0].change_count(), 0);
+    assert!(app.render().text().contains("outside commit"));
+}
+
+#[test]
 fn filter_narrows_projects_and_branch_panel_toggles() {
     let root = TempRoot::new("filter");
     repo(root.path(), "alpha");

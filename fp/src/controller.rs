@@ -20,6 +20,8 @@ pub struct ScanResult(pub Vec<Project>);
 pub struct Loaded {
     pub path: PathBuf,
     pub snapshot: Option<git::Snapshot>,
+    /// Raw `git status` output, compared against while watching for outside changes.
+    pub raw: Option<String>,
     pub last_commit: Option<i64>,
     pub commits: Option<Vec<git::Commit>>,
     pub stashes: Option<Vec<git::Stash>>,
@@ -36,6 +38,7 @@ pub struct Fetched {
     pub path: PathBuf,
     pub result: Result<String, String>,
     pub snapshot: Option<git::Snapshot>,
+    pub raw: Option<String>,
     pub last_commit: i64,
     pub commits: Option<Vec<git::Commit>>,
     pub remote_branches: Option<Vec<git::Branch>>,
@@ -120,6 +123,12 @@ pub struct AiCommitSuggestion {
 
 pub struct CiPoll {
     pub path: PathBuf,
+}
+
+/// Delivered after the selected repository's status is re-read while idling.
+pub struct GitPoll {
+    pub path: PathBuf,
+    pub raw: Result<String, String>,
 }
 
 pub struct CheckoutResult {
@@ -241,6 +250,7 @@ fn build_preview_diff(repo: &Path, target: &HistoryTarget, file: &str) -> Result
 type HistoryCache = HashMap<PathBuf, (Vec<git::Commit>, Vec<git::Stash>)>;
 
 const HISTORY_BATCH: usize = 60;
+const GIT_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 fn ai_squash_message(repo: &Path, branch: &str, base: &str) -> Option<String> {
     let stat = git::staged_stat(repo).unwrap_or_default();
@@ -293,6 +303,7 @@ pub struct Controller {
     preview_timer: RefCell<Option<TimerId>>,
     ci_timer: RefCell<Option<TimerId>>,
     ci_poll_timer: RefCell<Option<TimerId>>,
+    git_poll_timer: RefCell<Option<TimerId>>,
     fetch_timer: RefCell<Option<TimerId>>,
     fetching: Rc<RefCell<HashSet<PathBuf>>>,
     ci_fetching: Rc<RefCell<HashSet<PathBuf>>>,
@@ -319,6 +330,7 @@ impl Controller {
             preview_timer: RefCell::new(None),
             ci_timer: RefCell::new(None),
             ci_poll_timer: RefCell::new(None),
+            git_poll_timer: RefCell::new(None),
             fetch_timer: RefCell::new(None),
             fetching: Rc::new(RefCell::new(HashSet::new())),
             ci_fetching: Rc::new(RefCell::new(HashSet::new())),
@@ -514,6 +526,11 @@ impl Controller {
                 c.schedule_ci(message.path.clone());
             }
         });
+
+        let c = controller.clone();
+        controller
+            .app
+            .on_message(move |_cx, message: &GitPoll| c.apply_git_poll(message));
 
         let c = controller.clone();
         controller.app.on_terminal_focus(move |_cx, focused| {
@@ -1149,6 +1166,7 @@ impl Controller {
         self.sync();
         self.schedule_load(true);
         self.schedule_fetch();
+        self.schedule_git_poll();
     }
 
     fn select_change(&self, index: usize) {
@@ -1475,9 +1493,54 @@ impl Controller {
         if let Some(timer) = self.ci_poll_timer.borrow_mut().take() {
             self.app.cancel_timer(timer);
         }
+        if let Some(timer) = self.git_poll_timer.borrow_mut().take() {
+            self.app.cancel_timer(timer);
+        }
         if let Some(timer) = self.fetch_timer.borrow_mut().take() {
             self.app.cancel_timer(timer);
         }
+    }
+
+    /// Re-reads the selected repository's status once a second so commits, checkouts, and edits
+    /// made in another terminal show up without waiting for the terminal to report focus.
+    fn schedule_git_poll(&self) {
+        if let Some(timer) = self.git_poll_timer.borrow_mut().take() {
+            self.app.cancel_timer(timer);
+        }
+        let Some(path) = self.current_repo() else {
+            return;
+        };
+        let proxy = self.app.proxy();
+        let timer = self.app.set_timeout(GIT_POLL_INTERVAL, move |_cx| {
+            std::thread::spawn(move || {
+                let raw = git::status_raw(&path);
+                let _ = proxy.send(GitPoll { path, raw });
+            });
+        });
+        *self.git_poll_timer.borrow_mut() = Some(timer);
+    }
+
+    fn apply_git_poll(&self, poll: &GitPoll) {
+        let mut changed = false;
+        {
+            let mut state = self.state.borrow_mut();
+            let Some(index) = state.selected_project_index() else {
+                return;
+            };
+            if state.projects[index].path != poll.path {
+                return;
+            }
+            if let Ok(raw) = &poll.raw
+                && *raw != state.projects[index].raw
+            {
+                state.projects[index].raw = raw.clone();
+                changed = true;
+            }
+        }
+        if changed {
+            self.schedule_load(true);
+        }
+        self.schedule_git_poll();
     }
 
     fn schedule_ci_poll(&self, path: PathBuf, active: bool) {
@@ -1911,7 +1974,7 @@ impl Controller {
         let timer = self.app.set_timeout(Duration::from_millis(40), move |_cx| {
             std::thread::spawn(move || {
                 let (
-                    snapshot,
+                    status,
                     last_commit,
                     commits,
                     stashes,
@@ -1920,7 +1983,7 @@ impl Controller {
                     base,
                     diff,
                 ) = std::thread::scope(|scope| {
-                    let snapshot = project.then(|| scope.spawn(|| git::snapshot(&path).ok()));
+                    let status = project.then(|| scope.spawn(|| git::status_raw(&path)));
                     let last_commit = project.then(|| scope.spawn(|| git::last_commit(&path)));
                     let commits = project.then(|| {
                         scope.spawn(|| {
@@ -1938,7 +2001,7 @@ impl Controller {
                         .as_ref()
                         .map(|file| scope.spawn(|| git::diff(&path, file)));
                     (
-                        snapshot.map(|handle| handle.join().expect("snapshot")),
+                        status.map(|handle| handle.join().expect("status")),
                         last_commit.map(|handle| handle.join().expect("last commit")),
                         commits.map(|handle| handle.join().expect("commits")),
                         stashes.map(|handle| handle.join().expect("stashes")),
@@ -1949,9 +2012,14 @@ impl Controller {
                     )
                 });
                 let key = file.as_ref().map(|file| (file.path.clone(), file.staged));
+                let raw = status.and_then(Result::ok);
+                let snapshot = raw
+                    .as_deref()
+                    .and_then(|raw| git::parse_snapshot(raw).ok());
                 let _ = proxy.send(Loaded {
                     path,
-                    snapshot: snapshot.flatten(),
+                    snapshot,
+                    raw,
                     last_commit,
                     commits,
                     stashes,
@@ -1983,7 +2051,10 @@ impl Controller {
             }
             std::thread::spawn(move || {
                 let result = git::fetch(&path);
-                let snapshot = git::snapshot(&path).ok();
+                let raw = git::status_raw(&path).ok();
+                let snapshot = raw
+                    .as_deref()
+                    .and_then(|raw| git::parse_snapshot(raw).ok());
                 let last_commit = git::last_commit(&path);
                 let commits = git::commits_limit(&path, "HEAD", HISTORY_BATCH).ok();
                 let remote_branches = git::remote_branches(&path).ok();
@@ -1991,6 +2062,7 @@ impl Controller {
                     path,
                     result,
                     snapshot,
+                    raw,
                     last_commit,
                     commits,
                     remote_branches,
@@ -2019,6 +2091,9 @@ impl Controller {
             if let Some(snapshot) = &loaded.snapshot {
                 state.projects[index].snapshot = Some(snapshot.clone());
                 state.projects[index].error = None;
+            }
+            if let Some(raw) = &loaded.raw {
+                state.projects[index].raw = raw.clone();
             }
             if let Some(last_commit) = loaded.last_commit {
                 state.projects[index].last_commit = last_commit;
@@ -2152,6 +2227,9 @@ impl Controller {
                     state.projects[index].snapshot = Some(snapshot.clone());
                     state.projects[index].error = None;
                 }
+                if let Some(raw) = &fetched.raw {
+                    state.projects[index].raw = raw.clone();
+                }
                 state.projects[index].last_commit = fetched.last_commit;
                 state.sort_projects();
                 if selected {
@@ -2261,6 +2339,7 @@ impl Controller {
             if after.is_some() {
                 self.schedule_load(true);
                 self.schedule_fetch();
+                self.schedule_git_poll();
             } else {
                 self.cancel_timers();
             }
@@ -3280,7 +3359,10 @@ impl Controller {
         let proxy = self.app.proxy();
         std::thread::spawn(move || {
             let result = action(&path);
-            let snapshot = git::snapshot(&path).ok();
+            let raw = git::status_raw(&path).ok();
+            let snapshot = raw
+                .as_deref()
+                .and_then(|raw| git::parse_snapshot(raw).ok());
             let last_commit = git::last_commit(&path);
             let commits = git::commits_limit(&path, "HEAD", HISTORY_BATCH).ok();
             let remote_branches = git::remote_branches(&path).ok();
@@ -3288,6 +3370,7 @@ impl Controller {
                 path,
                 result,
                 snapshot,
+                raw,
                 last_commit,
                 commits,
                 remote_branches,
@@ -3330,10 +3413,11 @@ impl Controller {
             return;
         };
         let last_commit = git::last_commit(path);
-        match git::snapshot(path) {
-            Ok(snapshot) => {
+        match git::status_raw(path).and_then(|raw| Ok((git::parse_snapshot(&raw)?, raw))) {
+            Ok((snapshot, raw)) => {
                 let mut state = self.state.borrow_mut();
                 state.projects[index].snapshot = Some(snapshot);
+                state.projects[index].raw = raw;
                 state.projects[index].error = None;
             }
             Err(error) => {
@@ -3454,6 +3538,7 @@ impl Controller {
         if has_selection {
             self.schedule_load(true);
             self.schedule_fetch();
+            self.schedule_git_poll();
         } else {
             self.cancel_timers();
         }
@@ -3483,6 +3568,7 @@ impl Controller {
         self.state.borrow_mut().clamp_history_sel();
         self.state.borrow_mut().loading = false;
         self.sync();
+        self.schedule_git_poll();
         self.ui.filter.focus();
         self.sync();
     }
@@ -3496,6 +3582,7 @@ impl Controller {
         self.sync();
         self.schedule_load(true);
         self.schedule_fetch();
+        self.schedule_git_poll();
         self.scan_async();
     }
 
