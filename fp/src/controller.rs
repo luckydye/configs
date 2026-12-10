@@ -2462,7 +2462,8 @@ impl Controller {
     }
 
     fn submit_prompt(self: &Rc<Self>, text: &str) {
-        match self.state.borrow().prompt {
+        let prompt = self.state.borrow().prompt;
+        match prompt {
             Some(Prompt::Commit { .. } | Prompt::SquashCommit) => self.commit(text),
             Some(Prompt::NewBranch) => self.create_branch(text),
             Some(Prompt::Command) | None => {}
