@@ -24,4 +24,4 @@
 - Before implementing a design, think of who and what someone is going to use the interface for. Consider their persepctive for optimal results.
 - We like beautiful designs, things should be beautiful.
 
-For worker sub-agents, please prefere to use Deepseek-v4.1 Flash with opencode if possible. 
+For worker sub-agents, please prefere to use deepseek-v4.1-flash-fast with opencode if possible. 

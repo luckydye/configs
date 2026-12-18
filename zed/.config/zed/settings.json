@@ -35,8 +35,14 @@
       "type": "registry"
     },
     "opencode": {
+      "favorite_config_option_values": {
+        "model": [
+          "opencode/deepseek-v4.1-flash-fast",
+          "opencode/deepseek-v4.1-flash-ultra-fast"
+        ]
+      },
       "default_config_options": {
-        "model": "opencode/mimo-v2.5-free"
+        "model": "opencode/deepseek-v4.1-flash-fast"
       },
       "type": "registry"
     },
