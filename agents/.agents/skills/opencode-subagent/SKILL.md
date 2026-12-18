@@ -12,21 +12,23 @@ Delegate work to `opencode` CLI subprocesses using DeepSeek 4.1 models.
 
 ## Models
 
-Default to `opencode/deepseek-v4.1-flash` unless the user specifies another variant:
+Always start with the free model (`opencode/deepseek-v4.1-flash-free`) and use it for as long as possible. Only switch to the paid models if the free model is rate-limited, out of quota, or unavailable (or if the user explicitly requests a paid variant):
 
-- `opencode/deepseek-v4.1-flash` (default)
-- `opencode/deepseek-v4.1-flash-fast`
-- `opencode/deepseek-v4.1-flash-ultra-fast`
-- `opencode/deepseek-v4.1-flash-free`
-- `opencode-go/deepseek-v4.1-flash`
-- `opencode-go/deepseek-v4.1-flash-fast`
+1. **Free (default)**:
+   - `opencode/deepseek-v4.1-flash-free`
+2. **Paid (when free is exhausted/unavailable)**:
+   - `opencode/deepseek-v4.1-flash-fast`
+   - `opencode/deepseek-v4.1-flash`
+   - `opencode/deepseek-v4.1-flash-ultra-fast`
+   - `opencode-go/deepseek-v4.1-flash-fast`
+   - `opencode-go/deepseek-v4.1-flash`
 
 ## Running a Subagent
 
 Always run `opencode` with `BypassSandbox: true` (it needs network access and `~/.opencode`).
 
 ```sh
-opencode run -m opencode/deepseek-v4.1-flash --auto --archived "Your clear, self-contained task prompt"
+opencode run -m opencode/deepseek-v4.1-flash-free --auto --archived "Your clear, self-contained task prompt"
 ```
 
 ### Useful Flags
